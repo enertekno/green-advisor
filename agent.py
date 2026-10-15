@@ -12,7 +12,6 @@ import google.generativeai as genai
 TELEGRAM_BOT_TOKEN = "8670220988:AAER5AkunwXHyqxZIWEUluxm5iAJgEgClog"
 TELEGRAM_CHAT_ID = "-1003854827824"
 
-# Configurazione API Gemini da variabile d'ambiente GitHub
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
 if GEMINI_API_KEY:
     genai.configure(api_key=GEMINI_API_KEY)
@@ -48,44 +47,79 @@ def registra_elemento(identificativo):
     conn.close()
 
 # -------------------------------------------------------------
-# RACCOLTA FONTI (Gazzetta, MIMIT, GSE)
+# MOTORE DI SCRAPING E FEED
 # -------------------------------------------------------------
 def estrai_novita_fonti():
     novita = []
     
-    # Lista dei feed RSS da monitorare
-    feeds = [
+    # --- 1. FONTI RSS (Gazzetta, MIMIT, GSE) ---
+    feed_rss = [
         {"url": "https://www.gazzettaufficiale.it/rss/SG", "fonte": "Gazzetta Ufficiale"},
-        {"url": "https://www.mimit.gov.it/it/notizie-stampa?format=feed&type=rss", "fonte": "MIMIT - Notizie Stampa"},
         {"url": "https://www.mimit.gov.it/it/incentivi?format=feed&type=rss", "fonte": "MIMIT - Incentivi"},
         {"url": "https://www.gse.it/_layouts/15/GSE_RSS/RSSNewsDati.aspx", "fonte": "GSE - News"}
     ]
 
-    for feed in feeds:
+    for feed in feed_rss:
         try:
-            print(f"Controllo feed: {feed['fonte']}")
+            print(f"Lettura RSS: {feed['fonte']}")
             dati_feed = feedparser.parse(feed['url'])
-            # Prende solo gli ultimi 5 elementi per ogni fonte per non sovraccaricare le API
             for voce in dati_feed.entries[:5]: 
-                # Alcuni feed potrebbero non avere il link formattato allo stesso modo
-                link = getattr(voce, 'link', '')
-                titolo = getattr(voce, 'title', 'Senza Titolo')
-                
-                # Usa il link come ID univoco
-                if link:
+                if hasattr(voce, 'link'):
                     novita.append({
-                        "id": link,
-                        "titolo": titolo,
-                        "link": link,
+                        "id": voce.link,
+                        "titolo": getattr(voce, 'title', 'Nuovo Aggiornamento'),
+                        "link": voce.link,
                         "fonte": feed['fonte']
                     })
         except Exception as e:
-            print(f"Errore lettura feed {feed['fonte']}: {e}")
+            print(f"Errore feed {feed['fonte']}: {e}")
+
+    # --- 2. FONTI WEB (ENEA e Regioni) ---
+    siti_web = [
+        {"url": "https://www.enea.it/it/stampa/news", "fonte": "ENEA - News"},
+        {"url": "https://bandi.regione.veneto.it/", "fonte": "Regione Veneto - Bandi"},
+        {"url": "https://www.provincia.tn.it/Servizi/(argomento)/709", "fonte": "Provincia Autonoma Trento"},
+        {"url": "https://bandi.regione.fvg.it/fvg/it", "fonte": "Regione FVG - Bandi"},
+        {"url": "https://www.bandi.regione.lombardia.it/servizi/servizio/catalogo", "fonte": "Regione Lombardia - Bandi"},
+        {"url": "https://bandi.regione.piemonte.it/contributi-finanziamenti", "fonte": "Regione Piemonte - Bandi"},
+        {"url": "https://imprese.regione.emilia-romagna.it/opportunita", "fonte": "Regione Emilia-Romagna - Opportunità"},
+        {"url": "https://www.regione.marche.it/Entra-in-Regione/Bandi", "fonte": "Regione Marche - Bandi"},
+        {"url": "https://www.regione.toscana.it/bandi", "fonte": "Regione Toscana - Bandi"}
+    ]
+
+    for sito in siti_web:
+        try:
+            print(f"Scraping Portale: {sito['fonte']}")
+            r = requests.get(sito['url'], headers={'User-Agent': 'Mozilla/5.0'}, timeout=15)
+            soup = BeautifulSoup(r.text, 'html.parser')
             
+            # Trova i primi 4 link che assomigliano a bandi o news
+            link_trovati = 0
+            for tag_a in soup.find_all('a', href=True):
+                href = tag_a['href']
+                testo_link = tag_a.get_text(strip=True)
+                
+                # Filtro basilare per ignorare link generici del menu
+                if len(testo_link) > 20 and ('bando' in href.lower() or 'news' in href.lower() or 'opportunita' in href.lower() or 'avviso' in href.lower() or 'contribut' in href.lower()):
+                    if href.startswith('/'):
+                        from urllib.parse import urljoin
+                        href = urljoin(sito['url'], href)
+                        
+                    novita.append({
+                        "id": href,
+                        "titolo": testo_link,
+                        "link": href,
+                        "fonte": sito['fonte']
+                    })
+                    link_trovati += 1
+                    if link_trovati >= 4:
+                        break
+        except Exception as e:
+            print(f"Errore scraping {sito['fonte']}: {e}")
+
     return novita
 
 def analizza_pagina(url):
-    """Estrae testo e link a PDF/decreti dalla pagina specificata"""
     try:
         r = requests.get(url, headers={'User-Agent': 'Mozilla/5.0'}, timeout=15)
         soup = BeautifulSoup(r.text, 'html.parser')
@@ -94,8 +128,7 @@ def analizza_pagina(url):
         for tag_a in soup.find_all('a', href=True):
             href = tag_a['href']
             label = tag_a.get_text(strip=True)
-            # Ricerca documenti PDF, bandi, allegati, decreti
-            if href.lower().endswith('.pdf') or 'allegat' in href.lower() or 'decreto' in href.lower() or 'bando' in href.lower():
+            if href.lower().endswith('.pdf') or 'allegat' in href.lower() or 'decreto' in href.lower() or 'bando' in href.lower() or 'graduatoria' in href.lower():
                 if href.startswith('/'):
                     from urllib.parse import urljoin
                     href = urljoin(url, href)
@@ -105,9 +138,8 @@ def analizza_pagina(url):
             s.extract()
 
         testo_pulito = " ".join(soup.stripped_strings)
-        return testo_pulito[:12000], allegati[:4] # Passa i primi 12.000 caratteri e max 4 allegati
-    except Exception as e:
-        print(f"Errore nello scraping di {url}: {e}")
+        return testo_pulito[:15000], allegati[:5] 
+    except Exception:
         return "", []
 
 # -------------------------------------------------------------
@@ -115,56 +147,50 @@ def analizza_pagina(url):
 # -------------------------------------------------------------
 def valuta_documento_con_ai(titolo, fonte, testo, allegati):
     prompt = f"""
-    Sei un analista esperto di incentivi, finanza agevolata e normative per la transizione ecologica delle PMI.
+    Sei un analista esperto di incentivi e normative per la transizione ecologica delle PMI.
     Analizza il documento seguente proveniente da: {fonte}
     Titolo: {titolo}
-    Allegati trovati nella pagina: {json.dumps(allegati)}
+    Allegati trovati: {json.dumps(allegati)}
     Corpo del testo:
     {testo}
 
     Compito:
     Valuta se la notizia riguarda strettamente:
-    - Decarbonizzazione ed efficienza energetica per le aziende
-    - Energie rinnovabili (fotovoltaico, CER, biometano, pompe di calore)
-    - Economia circolare ed ecodesign
-    - Aggiornamenti normativi, leggi di bilancio o decreti attuativi in materia energetico-ambientale
-    - Crediti fiscali, contributi o bandi (es. Transizione 5.0, FESR, FSE+, Conto Termico, Sabatini Green, Bandi regionali)
+    - Decarbonizzazione ed efficienza energetica
+    - Energie rinnovabili (fotovoltaico, CER, biometano, idrogeno, pompe di calore)
+    - Economia circolare, ecodesign, gestione rifiuti
+    - Aggiornamenti normativi o delibere ARERA
+    - Crediti fiscali e bandi regionali, nazionali o europei su temi green
 
     Rispondi ESCLUSIVAMENTE con un oggetto JSON valido.
-    Se la notizia NON è pertinente per le PMI o la transizione green, restituisci:
-    {{"pertinente": false}}
+    Se la notizia NON è pertinente, restituisci: {{"pertinente": false}}
 
-    Se è pertinente, restituisci la struttura:
+    Se è pertinente, restituisci:
     {{
       "pertinente": true,
       "categoria": "AGEVOLAZIONE_ECONOMICA" oppure "NORMATIVA_COMPLIANCE",
       "titolo_esplicativo": "Sintesi chiara in max 10 parole",
-      "ente": "Nome dell'ente erogatore, ministero o regione",
-      "vantaggio_o_vincolo": "Aliquota, entità del contributo a fondo perduto, importo del bando o obbligo normativo",
-      "termini_o_scadenze": "Data di apertura/chiusura o decorrenza",
-      "impatto_operativo_pmi": "Cosa deve fare la PMI a livello pratico per accedere o adeguarsi",
-      "documenti_utili": [
-         {{"nome": "Descrizione allegato", "url": "https://..."}}
-      ]
+      "ente": "Nome dell'ente erogatore (es. Regione Veneto, ENEA, MIMIT)",
+      "vantaggio_o_vincolo": "Sintesi del contributo a fondo perduto o dell'obbligo",
+      "termini_o_scadenze": "Data di scadenza o decorrenza",
+      "impatto_operativo_pmi": "Cosa deve fare l'azienda",
+      "documenti_utili": [{{"nome": "Nome file", "url": "https://..."}}]
     }}
     """
 
     try:
-        model = genai.GenerativeModel(
-            model_name="gemini-1.5-flash",
-            generation_config={"response_mime_type": "application/json"}
-        )
+        model = genai.GenerativeModel("gemini-1.5-flash", generation_config={"response_mime_type": "application/json"})
         res = model.generate_content(prompt)
         return json.loads(res.text)
     except Exception as e:
-        print(f"Errore chiamata Gemini: {e}")
+        print(f"Errore Gemini: {e}")
         return {"pertinente": False}
 
 # -------------------------------------------------------------
 # NOTIFICA TELEGRAM
 # -------------------------------------------------------------
 def inoltra_a_telegram(dati, url_fonte, fonte_originale):
-    icona = "💶 INCENTIVO / BANDO" if dati.get("categoria") == "AGEVOLAZIONE_ECONOMICA" else "⚖️ AGGIORNAMENTO NORMATIVO"
+    icona = "💶 BANDO / INCENTIVO" if dati.get("categoria") == "AGEVOLAZIONE_ECONOMICA" else "⚖️ AGGIORNAMENTO NORMATIVO"
     
     messaggio = (
         f"*{icona}*\n\n"
@@ -180,49 +206,46 @@ def inoltra_a_telegram(dati, url_fonte, fonte_originale):
     if allegati:
         messaggio += "\n📎 *Documenti allegati:*\n"
         for doc in allegati:
-            messaggio += f"• [{doc.get('nome', 'Scarica Allegato')}]({doc.get('url')})\n"
+            messaggio += f"• [{doc.get('nome', 'Scarica')}]({doc.get('url')})\n"
 
-    url_api = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage"
-    payload = {
-        "chat_id": TELEGRAM_CHAT_ID,
-        "text": messaggio,
-        "parse_mode": "Markdown",
-        "disable_web_page_preview": True
-    }
-    requests.post(url_api, json=payload)
+    requests.post(f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage", json={"chat_id": TELEGRAM_CHAT_ID, "text": messaggio, "parse_mode": "Markdown", "disable_web_page_preview": True})
 
 # -------------------------------------------------------------
-# CICLO OPERATIVO
+# AVVIO
 # -------------------------------------------------------------
 def avvia_agente():
     init_db()
+    
+    # ---------------------------------------------------------
+    # TEST FORZATO: Questo invia un messaggio di prova per confermare
+    # che la connessione al canale Telegram funzioni correttamente.
+    # Puoi commentarlo (aggiungendo #) dopo il primo invio.
+    # ---------------------------------------------------------
+    requests.post(f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage", json={"chat_id": TELEGRAM_CHAT_ID, "text": "✅ *AGGIORNAMENTO AGENTE:* Ora monitoro ENEA e 8 Regioni italiane (VEN, TAA, FVG, LOM, PIE, EMR, MAR, TOS).", "parse_mode": "Markdown"})
+    
     voci = estrai_novita_fonti()
-    print(f"Trovati {len(voci)} elementi complessivi dai feed.")
+    print(f"Trovati {len(voci)} elementi complessivi da analizzare.")
 
     for voce in voci:
         id_elemento = voce["id"]
-        
         if elemento_gia_notificato(id_elemento):
             continue
 
-        print(f"Analisi: {voce['titolo']} (da {voce['fonte']})")
+        print(f"Analizzo: {voce['titolo'][:50]}... ({voce['fonte']})")
         testo, allegati = analizza_pagina(voce["link"])
         
         if not testo:
-            # Se la pagina è inaccessibile o vuota, segnalo comunque processato
             registra_elemento(id_elemento)
             continue
 
-        # Passiamo anche la 'fonte' al prompt di Gemini per migliorare il contesto
         valutazione = valuta_documento_con_ai(voce["titolo"], voce["fonte"], testo, allegati)
 
         if valutazione.get("pertinente"):
-            print("Novità rilevante trovata! Invio su Telegram...")
+            print(">>> NOVITÀ GREEN TROVATA! Invio Telegram in corso...")
             inoltra_a_telegram(valutazione, voce["link"], voce["fonte"])
         else:
-            print("Elemento scartato (non rilevante).")
+            print("Elemento scartato.")
         
-        # Registra nel DB SQLite per non riprocessarlo
         registra_elemento(id_elemento)
 
 if __name__ == "__main__":
