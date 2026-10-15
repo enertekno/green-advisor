@@ -48,24 +48,44 @@ def registra_elemento(identificativo):
     conn.close()
 
 # -------------------------------------------------------------
-# RACCOLTA FONTI (Gazzetta Ufficiale)
+# RACCOLTA FONTI (Gazzetta, MIMIT, GSE)
 # -------------------------------------------------------------
 def estrai_novita_fonti():
     novita = []
-    try:
-        gu_feed = feedparser.parse("https://www.gazzettaufficiale.it/rss/SG")
-        for voce in gu_feed.entries[:10]:
-            novita.append({
-                "id": voce.link,
-                "titolo": voce.title,
-                "link": voce.link,
-                "fonte": "Gazzetta Ufficiale"
-            })
-    except Exception as e:
-        print(f"Errore lettura feed Gazzetta: {e}")
+    
+    # Lista dei feed RSS da monitorare
+    feeds = [
+        {"url": "https://www.gazzettaufficiale.it/rss/SG", "fonte": "Gazzetta Ufficiale"},
+        {"url": "https://www.mimit.gov.it/it/notizie-stampa?format=feed&type=rss", "fonte": "MIMIT - Notizie Stampa"},
+        {"url": "https://www.mimit.gov.it/it/incentivi?format=feed&type=rss", "fonte": "MIMIT - Incentivi"},
+        {"url": "https://www.gse.it/_layouts/15/GSE_RSS/RSSNewsDati.aspx", "fonte": "GSE - News"}
+    ]
+
+    for feed in feeds:
+        try:
+            print(f"Controllo feed: {feed['fonte']}")
+            dati_feed = feedparser.parse(feed['url'])
+            # Prende solo gli ultimi 5 elementi per ogni fonte per non sovraccaricare le API
+            for voce in dati_feed.entries[:5]: 
+                # Alcuni feed potrebbero non avere il link formattato allo stesso modo
+                link = getattr(voce, 'link', '')
+                titolo = getattr(voce, 'title', 'Senza Titolo')
+                
+                # Usa il link come ID univoco
+                if link:
+                    novita.append({
+                        "id": link,
+                        "titolo": titolo,
+                        "link": link,
+                        "fonte": feed['fonte']
+                    })
+        except Exception as e:
+            print(f"Errore lettura feed {feed['fonte']}: {e}")
+            
     return novita
 
 def analizza_pagina(url):
+    """Estrae testo e link a PDF/decreti dalla pagina specificata"""
     try:
         r = requests.get(url, headers={'User-Agent': 'Mozilla/5.0'}, timeout=15)
         soup = BeautifulSoup(r.text, 'html.parser')
@@ -74,27 +94,29 @@ def analizza_pagina(url):
         for tag_a in soup.find_all('a', href=True):
             href = tag_a['href']
             label = tag_a.get_text(strip=True)
-            if href.lower().endswith('.pdf') or 'allegat' in href.lower() or 'decreto' in href.lower():
+            # Ricerca documenti PDF, bandi, allegati, decreti
+            if href.lower().endswith('.pdf') or 'allegat' in href.lower() or 'decreto' in href.lower() or 'bando' in href.lower():
                 if href.startswith('/'):
                     from urllib.parse import urljoin
                     href = urljoin(url, href)
-                allegati.append({"titolo": label or "Scarica Documento Tecnico", "url": href})
+                allegati.append({"titolo": label or "Scarica Documento", "url": href})
 
         for s in soup(['script', 'style', 'nav', 'footer', 'header']):
             s.extract()
 
         testo_pulito = " ".join(soup.stripped_strings)
-        return testo_pulito[:12000], allegati[:4]
-    except Exception:
+        return testo_pulito[:12000], allegati[:4] # Passa i primi 12.000 caratteri e max 4 allegati
+    except Exception as e:
+        print(f"Errore nello scraping di {url}: {e}")
         return "", []
 
 # -------------------------------------------------------------
 # MOTORE GEMINI
 # -------------------------------------------------------------
-def valuta_documento_con_ai(titolo, testo, allegati):
+def valuta_documento_con_ai(titolo, fonte, testo, allegati):
     prompt = f"""
     Sei un analista esperto di incentivi, finanza agevolata e normative per la transizione ecologica delle PMI.
-    Analizza il documento seguente:
+    Analizza il documento seguente proveniente da: {fonte}
     Titolo: {titolo}
     Allegati trovati nella pagina: {json.dumps(allegati)}
     Corpo del testo:
@@ -102,11 +124,11 @@ def valuta_documento_con_ai(titolo, testo, allegati):
 
     Compito:
     Valuta se la notizia riguarda strettamente:
-    - Decarbonizzazione ed efficienza energetica
+    - Decarbonizzazione ed efficienza energetica per le aziende
     - Energie rinnovabili (fotovoltaico, CER, biometano, pompe di calore)
     - Economia circolare ed ecodesign
     - Aggiornamenti normativi, leggi di bilancio o decreti attuativi in materia energetico-ambientale
-    - Crediti fiscali, contributi o bandi (es. Transizione 5.0, FESR, FSE+, Conto Termico, Sabatini Green)
+    - Crediti fiscali, contributi o bandi (es. Transizione 5.0, FESR, FSE+, Conto Termico, Sabatini Green, Bandi regionali)
 
     Rispondi ESCLUSIVAMENTE con un oggetto JSON valido.
     Se la notizia NON è pertinente per le PMI o la transizione green, restituisci:
@@ -117,10 +139,10 @@ def valuta_documento_con_ai(titolo, testo, allegati):
       "pertinente": true,
       "categoria": "AGEVOLAZIONE_ECONOMICA" oppure "NORMATIVA_COMPLIANCE",
       "titolo_esplicativo": "Sintesi chiara in max 10 parole",
-      "ente": "Nome dell'ente erogatore o ministero",
-      "vantaggio_o_vincolo": "Aliquota, entità del contributo a fondo perduto o obbligo normativo",
-      "termini_o_scadenze": "Data di scadenza o decorrenza",
-      "impatto_operativo_pmi": "Cosa deve fare la PMI a livello pratico",
+      "ente": "Nome dell'ente erogatore, ministero o regione",
+      "vantaggio_o_vincolo": "Aliquota, entità del contributo a fondo perduto, importo del bando o obbligo normativo",
+      "termini_o_scadenze": "Data di apertura/chiusura o decorrenza",
+      "impatto_operativo_pmi": "Cosa deve fare la PMI a livello pratico per accedere o adeguarsi",
       "documenti_utili": [
          {{"nome": "Descrizione allegato", "url": "https://..."}}
       ]
@@ -141,22 +163,22 @@ def valuta_documento_con_ai(titolo, testo, allegati):
 # -------------------------------------------------------------
 # NOTIFICA TELEGRAM
 # -------------------------------------------------------------
-def inoltra_a_telegram(dati, url_fonte):
+def inoltra_a_telegram(dati, url_fonte, fonte_originale):
     icona = "💶 INCENTIVO / BANDO" if dati.get("categoria") == "AGEVOLAZIONE_ECONOMICA" else "⚖️ AGGIORNAMENTO NORMATIVO"
     
     messaggio = (
         f"*{icona}*\n\n"
         f"📌 *Titolo:* {dati.get('titolo_esplicativo')}\n"
-        f"🏛 *Ente:* {dati.get('ente')}\n"
+        f"🏛 *Ente/Fonte:* {dati.get('ente')} ({fonte_originale})\n"
         f"💰/⚠️ *Dettaglio:* {dati.get('vantaggio_o_vincolo', 'N/D')}\n"
-        f"⏳ *Tempistiche / Scadenza:* {dati.get('termini_o_scadenze', 'Immediata / Non indicata')}\n\n"
-        f"🎯 *Cosa comporta per le PMI:*\n{dati.get('impatto_operativo_pmi')}\n\n"
-        f"🔗 [Fonte Ufficiale]({url_fonte})\n"
+        f"⏳ *Tempistiche:* {dati.get('termini_o_scadenze', 'N/D')}\n\n"
+        f"🎯 *Impatto per le PMI:*\n{dati.get('impatto_operativo_pmi')}\n\n"
+        f"🔗 [Link Ufficiale]({url_fonte})\n"
     )
 
     allegati = dati.get("documenti_utili", [])
     if allegati:
-        messaggio += "\n📎 *Regole Operative e Documenti:*\n"
+        messaggio += "\n📎 *Documenti allegati:*\n"
         for doc in allegati:
             messaggio += f"• [{doc.get('nome', 'Scarica Allegato')}]({doc.get('url')})\n"
 
@@ -175,7 +197,7 @@ def inoltra_a_telegram(dati, url_fonte):
 def avvia_agente():
     init_db()
     voci = estrai_novita_fonti()
-    print(f"Trovati {len(voci)} elementi da verificare.")
+    print(f"Trovati {len(voci)} elementi complessivi dai feed.")
 
     for voce in voci:
         id_elemento = voce["id"]
@@ -183,21 +205,24 @@ def avvia_agente():
         if elemento_gia_notificato(id_elemento):
             continue
 
-        print(f"Analisi: {voce['titolo']}")
+        print(f"Analisi: {voce['titolo']} (da {voce['fonte']})")
         testo, allegati = analizza_pagina(voce["link"])
         
         if not testo:
+            # Se la pagina è inaccessibile o vuota, segnalo comunque processato
             registra_elemento(id_elemento)
             continue
 
-        valutazione = valuta_documento_con_ai(voce["titolo"], testo, allegati)
+        # Passiamo anche la 'fonte' al prompt di Gemini per migliorare il contesto
+        valutazione = valuta_documento_con_ai(voce["titolo"], voce["fonte"], testo, allegati)
 
         if valutazione.get("pertinente"):
-            print("Novità rilevante trovata! Invio nel canale...")
-            inoltra_a_telegram(valutazione, voce["link"])
+            print("Novità rilevante trovata! Invio su Telegram...")
+            inoltra_a_telegram(valutazione, voce["link"], voce["fonte"])
         else:
             print("Elemento scartato (non rilevante).")
         
+        # Registra nel DB SQLite per non riprocessarlo
         registra_elemento(id_elemento)
 
 if __name__ == "__main__":
