@@ -2,9 +2,13 @@ name: Monitoraggio Energia e PMI
 
 on:
   schedule:
-    # Gira da solo dal lunedi al venerdi alle 08:00 italiane
+    # Esegue dal lunedì al venerdì alle 08:00 italiane (07:00 UTC)
     - cron: '0 7 * * 1-5'
-  workflow_dispatch: # Permette anche di avviarlo manualmente con un clic
+  workflow_dispatch:
+
+# Permessi necessari per salvare lo storico nel repository
+permissions:
+  contents: write
 
 jobs:
   esegui-bot:
@@ -23,5 +27,13 @@ jobs:
 
       - name: Avvia l'Agente
         env:
-          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: python agent.py
+
+      - name: Salva la memoria dei bandi inviati
+        run: |
+          git config --global user.name 'GreenAgent'
+          git config --global user.email 'bot@enertekno.local'
+          git add storico.db || true
+          git commit -m "Aggiornamento storico bandi notificati" || exit 0
+          git push
