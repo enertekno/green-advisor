@@ -1,0 +1,27 @@
+name: Monitoraggio Energia e PMI
+
+on:
+  schedule:
+    # Gira da solo dal lunedi al venerdi alle 08:00 italiane
+    - cron: '0 7 * * 1-5'
+  workflow_dispatch: # Permette anche di avviarlo manualmente con un clic
+
+jobs:
+  esegui-bot:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Scarica i file
+        uses: actions/checkout@v4
+
+      - name: Prepara Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Installa librerie
+        run: pip install -r requirements.txt
+
+      - name: Avvia l'Agente
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+        run: python agent.py
