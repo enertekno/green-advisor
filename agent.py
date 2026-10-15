@@ -221,7 +221,7 @@ def avvia_agente():
     # che la connessione al canale Telegram funzioni correttamente.
     # Puoi commentarlo (aggiungendo #) dopo il primo invio.
     # ---------------------------------------------------------
-    requests.post(f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage", json={"chat_id": TELEGRAM_CHAT_ID, "text": "✅ *AGGIORNAMENTO AGENTE:* Ora monitoro ENEA e 8 Regioni italiane (VEN, TAA, FVG, LOM, PIE, EMR, MAR, TOS).", "parse_mode": "Markdown"})
+    # requests.post(f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage", json={"chat_id": TELEGRAM_CHAT_ID, "text": "✅ *AGGIORNAMENTO AGENTE:* Ora monitoro ENEA e 8 Regioni italiane (VEN, TAA, FVG, LOM, PIE, EMR, MAR, TOS).", "parse_mode": "Markdown"})
     
     voci = estrai_novita_fonti()
     print(f"Trovati {len(voci)} elementi complessivi da analizzare.")
