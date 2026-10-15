@@ -4,7 +4,7 @@ import sqlite3
 import requests
 import feedparser
 from bs4 import BeautifulSoup
-from openai import OpenAI
+import google.generativeai as genai
 
 # -------------------------------------------------------------
 # CREDENZIALI INTEGRATE
@@ -12,9 +12,10 @@ from openai import OpenAI
 TELEGRAM_BOT_TOKEN = "8670220988:AAER5AkunwXHyqxZIWEUluxm5iAJgEgClog"
 TELEGRAM_CHAT_ID = "-1003854827824"
 
-# La chiave OpenAI può essere letta da variabile di ambiente o inserita qui:
-OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "INSERISCI_LA_TUA_OPENAI_KEY_QUI")
-client = OpenAI(api_key=OPENAI_API_KEY)
+# Configurazione API Gemini da variabile d'ambiente GitHub
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
+if GEMINI_API_KEY:
+    genai.configure(api_key=GEMINI_API_KEY)
 
 # -------------------------------------------------------------
 # GESTIONE ARCHIVIO STORICO (SQLite)
@@ -47,12 +48,10 @@ def registra_elemento(identificativo):
     conn.close()
 
 # -------------------------------------------------------------
-# RACCOLTA FONTI (Gazzetta Ufficiale + Portali Istituzionali)
+# RACCOLTA FONTI (Gazzetta Ufficiale)
 # -------------------------------------------------------------
 def estrai_novita_fonti():
     novita = []
-    
-    # 1. Gazzetta Ufficiale (Serie Generale)
     try:
         gu_feed = feedparser.parse("https://www.gazzettaufficiale.it/rss/SG")
         for voce in gu_feed.entries[:10]:
@@ -63,13 +62,10 @@ def estrai_novita_fonti():
                 "fonte": "Gazzetta Ufficiale"
             })
     except Exception as e:
-        print(f"Errore lettura Gazzetta: {e}")
-
-    # Ulteriori fonti istituzionali (MIMIT, GSE, Regioni) possono essere aggiunte qui
+        print(f"Errore lettura feed Gazzetta: {e}")
     return novita
 
 def analizza_pagina(url):
-    """Estrae testo ed individua link diretti a PDF tecnici, decreti e allegati"""
     try:
         r = requests.get(url, headers={'User-Agent': 'Mozilla/5.0'}, timeout=15)
         soup = BeautifulSoup(r.text, 'html.parser')
@@ -88,68 +84,58 @@ def analizza_pagina(url):
             s.extract()
 
         testo_pulito = " ".join(soup.stripped_strings)
-        return testo_pulito[:10000], allegati[:4]
+        return testo_pulito[:12000], allegati[:4]
     except Exception:
         return "", []
 
 # -------------------------------------------------------------
-# MOTORE AI DI CLASSIFICAZIONE
+# MOTORE GEMINI
 # -------------------------------------------------------------
 def valuta_documento_con_ai(titolo, testo, allegati):
-    prompt_sistema = """
+    prompt = f"""
     Sei un analista esperto di incentivi, finanza agevolata e normative per la transizione ecologica delle PMI.
+    Analizza il documento seguente:
+    Titolo: {titolo}
+    Allegati trovati nella pagina: {json.dumps(allegati)}
+    Corpo del testo:
+    {testo}
+
+    Compito:
     Valuta se la notizia riguarda strettamente:
     - Decarbonizzazione ed efficienza energetica
-    - Energie rinnovabili (fotovoltaico, CER, biometano, idrogeno)
+    - Energie rinnovabili (fotovoltaico, CER, biometano, pompe di calore)
     - Economia circolare ed ecodesign
     - Aggiornamenti normativi, leggi di bilancio o decreti attuativi in materia energetico-ambientale
-    - Crediti fiscali e bandi (es. Transizione 5.0, FESR, FSE+, Conto Termico, Sabatini Green)
+    - Crediti fiscali, contributi o bandi (es. Transizione 5.0, FESR, FSE+, Conto Termico, Sabatini Green)
 
-    Se la notizia NON è pertinente per le aziende o i consulenti energetici, restituisci {"pertinente": false}.
-    Se è pertinente, restituisci un JSON conforme allo schema.
+    Rispondi ESCLUSIVAMENTE con un oggetto JSON valido.
+    Se la notizia NON è pertinente per le PMI o la transizione green, restituisci:
+    {{"pertinente": false}}
+
+    Se è pertinente, restituisci la struttura:
+    {{
+      "pertinente": true,
+      "categoria": "AGEVOLAZIONE_ECONOMICA" oppure "NORMATIVA_COMPLIANCE",
+      "titolo_esplicativo": "Sintesi chiara in max 10 parole",
+      "ente": "Nome dell'ente erogatore o ministero",
+      "vantaggio_o_vincolo": "Aliquota, entità del contributo a fondo perduto o obbligo normativo",
+      "termini_o_scadenze": "Data di scadenza o decorrenza",
+      "impatto_operativo_pmi": "Cosa deve fare la PMI a livello pratico",
+      "documenti_utili": [
+         {{"nome": "Descrizione allegato", "url": "https://..."}}
+      ]
+    }}
     """
 
-    schema_json = {
-        "type": "object",
-        "properties": {
-            "pertinente": {"type": "boolean"},
-            "categoria": {"type": "string", "enum": ["AGEVOLAZIONE_ECONOMICA", "NORMATIVA_COMPLIANCE"]},
-            "titolo_esplicativo": {"type": "string"},
-            "ente": {"type": "string"},
-            "vantaggio_o_vincolo": {"type": "string"},
-            "termini_o_scadenze": {"type": "string"},
-            "impatto_operativo_pmi": {"type": "string"},
-            "documenti_utili": {
-                "type": "array",
-                "items": {
-                    "type": "object",
-                    "properties": {
-                        "nome": {"type": "string"},
-                        "url": {"type": "string"}
-                    }
-                }
-            }
-        },
-        "required": ["pertinente", "categoria", "titolo_esplicativo", "ente", "impatto_operativo_pmi"]
-    }
-
-    contenuto_input = f"Titolo: {titolo}\nAllegati trovati: {json.dumps(allegati)}\nCorpo:\n{testo}"
-
     try:
-        res = client.chat.completions.create(
-            model="gpt-4o-mini",
-            messages=[
-                {"role": "system", "content": prompt_sistema},
-                {"role": "user", "content": contenuto_input}
-            ],
-            response_format={
-                "type": "json_schema",
-                "json_schema": {"name": "analisi_green", "schema": schema_json}
-            }
+        model = genai.GenerativeModel(
+            model_name="gemini-1.5-flash",
+            generation_config={"response_mime_type": "application/json"}
         )
-        return json.loads(res.choices[0].message.content)
+        res = model.generate_content(prompt)
+        return json.loads(res.text)
     except Exception as e:
-        print(f"Errore chiamata OpenAI: {e}")
+        print(f"Errore chiamata Gemini: {e}")
         return {"pertinente": False}
 
 # -------------------------------------------------------------
@@ -162,7 +148,7 @@ def inoltra_a_telegram(dati, url_fonte):
         f"*{icona}*\n\n"
         f"📌 *Titolo:* {dati.get('titolo_esplicativo')}\n"
         f"🏛 *Ente:* {dati.get('ente')}\n"
-        f"💰/⚠️ *Dettaglio:* {dati.get('vantaggio_o_vincolo', 'Nessun dettaglio specificato')}\n"
+        f"💰/⚠️ *Dettaglio:* {dati.get('vantaggio_o_vincolo', 'N/D')}\n"
         f"⏳ *Tempistiche / Scadenza:* {dati.get('termini_o_scadenze', 'Immediata / Non indicata')}\n\n"
         f"🎯 *Cosa comporta per le PMI:*\n{dati.get('impatto_operativo_pmi')}\n\n"
         f"🔗 [Fonte Ufficiale]({url_fonte})\n"
@@ -209,6 +195,8 @@ def avvia_agente():
         if valutazione.get("pertinente"):
             print("Novità rilevante trovata! Invio nel canale...")
             inoltra_a_telegram(valutazione, voce["link"])
+        else:
+            print("Elemento scartato (non rilevante).")
         
         registra_elemento(id_elemento)
 
