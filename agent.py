@@ -26,7 +26,6 @@ CANALI = {
 
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
 
-# Modelli primario e di riserva
 MODELLO_PRIMARIO = "gemini-3.8-flash"
 MODELLO_FALLBACK = "gemini-2.5-flash"
 
@@ -104,44 +103,25 @@ def ha_attinenza_energetica(titolo, testo):
     return any(parola in contenuto for parola in PAROLE_CHIAVE_ENERGY)
 
 # -------------------------------------------------------------
-# RACCOLTA FONTI
+# RACCOLTA FONTI (CON PRIORITÀ ALLE FONTI OPERATIVE GSE/BANDI)
 # -------------------------------------------------------------
 def estrai_novita_fonti():
-    novita = []
-    
-    feed_rss = [
-        {"url": "https://www.gazzettaufficiale.it/rss/SG", "fonte": "Gazzetta Ufficiale"},
-        {"url": "https://www.mimit.gov.it/it/incentivi?format=feed&type=rss", "fonte": "MIMIT - Incentivi"},
-        {"url": "https://www.gse.it/_layouts/15/GSE_RSS/RSSNewsDati.aspx", "fonte": "GSE - News"},
-        {"url": "https://ec.europa.eu/commission/presscorner/api/rss?language=it", "fonte": "Commissione Europea"}
-    ]
+    novita_prioritarie = []
+    novita_secondarie = []
 
-    for feed in feed_rss:
-        try:
-            dati = feedparser.parse(feed['url'])
-            for voce in dati.entries[:5]:
-                if hasattr(voce, 'link'):
-                    novita.append({
-                        "id": voce.link,
-                        "titolo": getattr(voce, 'title', 'Aggiornamento'),
-                        "link": voce.link,
-                        "fonte": feed['fonte']
-                    })
-        except Exception:
-            pass
-
-    siti_web = [
-        {"url": "https://www.gse.it/media/avvisi", "fonte": "GSE - Avvisi Operativi"},
+    # 1. Pagine ad alta concentrazione di bandi energetici
+    siti_prioritari = [
         {"url": "https://www.gse.it/servizi-per-te/attuazione-misure-pnrr/transizione-5-0", "fonte": "GSE - Transizione 5.0"},
-        {"url": "https://www.mase.gov.it/bandi", "fonte": "MASE - Bandi"},
-        {"url": "https://www.mit.gov.it/comunicazione/news", "fonte": "MIT - News"},
+        {"url": "https://www.gse.it/media/avvisi", "fonte": "GSE - Avvisi Operativi"},
+        {"url": "https://imprese.regione.emilia-romagna.it/opportunita", "fonte": "Regione Emilia-Romagna - Opportunità"},
         {"url": "https://bandi.regione.veneto.it/", "fonte": "Regione Veneto - Bandi"},
         {"url": "https://bandi.regione.lombardia.it/servizi/servizio/catalogo", "fonte": "Regione Lombardia - Bandi"},
         {"url": "https://bandi.regione.piemonte.it/contributi-finanziamenti", "fonte": "Regione Piemonte - Bandi"},
-        {"url": "https://imprese.regione.emilia-romagna.it/opportunita", "fonte": "Regione Emilia-Romagna - Opportunità"}
+        {"url": "https://www.mase.gov.it/bandi", "fonte": "MASE - Bandi"},
+        {"url": "https://www.mit.gov.it/comunicazione/news", "fonte": "MIT - News"}
     ]
 
-    for sito in siti_web:
+    for sito in siti_prioritari:
         try:
             r = requests.get(sito['url'], headers={'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)'}, timeout=10)
             soup = BeautifulSoup(r.text, 'html.parser')
@@ -153,7 +133,7 @@ def estrai_novita_fonti():
                     if href.startswith('/'):
                         from urllib.parse import urljoin
                         href = urljoin(sito['url'], href)
-                    novita.append({
+                    novita_prioritarie.append({
                         "id": href,
                         "titolo": testo,
                         "link": href,
@@ -165,7 +145,30 @@ def estrai_novita_fonti():
         except Exception:
             pass
 
-    return novita
+    # 2. Feed RSS istituzionali
+    feed_rss = [
+        {"url": "https://www.mimit.gov.it/it/incentivi?format=feed&type=rss", "fonte": "MIMIT - Incentivi"},
+        {"url": "https://www.gse.it/_layouts/15/GSE_RSS/RSSNewsDati.aspx", "fonte": "GSE - News"},
+        {"url": "https://ec.europa.eu/commission/presscorner/api/rss?language=it", "fonte": "Commissione Europea"},
+        {"url": "https://www.gazzettaufficiale.it/rss/SG", "fonte": "Gazzetta Ufficiale"}
+    ]
+
+    for feed in feed_rss:
+        try:
+            dati = feedparser.parse(feed['url'])
+            for voce in dati.entries[:4]:
+                if hasattr(voce, 'link'):
+                    novita_secondarie.append({
+                        "id": voce.link,
+                        "titolo": getattr(voce, 'title', 'Aggiornamento'),
+                        "link": voce.link,
+                        "fonte": feed['fonte']
+                    })
+        except Exception:
+            pass
+
+    # Le fonti operative vengono analizzate per prime
+    return novita_prioritarie + novita_secondarie
 
 def analizza_pagina(url):
     try:
@@ -191,7 +194,7 @@ def analizza_pagina(url):
         return "", []
 
 # -------------------------------------------------------------
-# VALUTAZIONE AI RESILIENTE (GESTIONE 503 E 429 CON ATTESA 45s)
+# VALUTAZIONE AI RESILIENTE
 # -------------------------------------------------------------
 def valuta_documento_con_ai(titolo, fonte, testo, allegati):
     prompt = f"""
@@ -203,7 +206,7 @@ def valuta_documento_con_ai(titolo, fonte, testo, allegati):
     {testo}
 
     Istruzioni:
-    Valuta se riguarda: efficienza energetica, FER, Transizione 5.0, crediti d'imposta, CER o bandi per sostenibilità.
+    Valuta se riguarda: efficienza energetica, FER, Transizione 5.0, crediti d'imposta, CER o bandi per la sostenibilità.
     Se NON pertinente, rispondi: {{"pertinente": false}}
 
     Se PERTINENTE, compila solo i target realmente interessati (tra PMI, INSTALLATORI, PROFESSIONISTI, ENTI) e includi 3 hashtag:
@@ -263,7 +266,7 @@ def valuta_documento_con_ai(titolo, fonte, testo, allegati):
                 ),
             )
             raw_text = response.text.strip()
-            time.sleep(14)  # Rispetta il tetto delle 5 richieste/minuto
+            time.sleep(14)
             return json.loads(raw_text)
 
         except Exception as e:
@@ -407,13 +410,10 @@ def inoltra_a_canali(dati, url_fonte, fonte_originale):
         invia_telegram(CANALI["ENTI"], msg, reply_markup=tastiera)
 
 # -------------------------------------------------------------
-# AVVIO OPERATIVO CON BLOCCO ANTI-SPAM API
+# AVVIO OPERATIVO
 # -------------------------------------------------------------
 def avvia_agente():
     print("=== AVVIO MONITORAGGIO ENERTEKNO ===")
-    
-    if os.path.exists("storico.db"):
-        os.remove("storico.db")
 
     if not GEMINI_API_KEY:
         print("❌ ERRORE: GEMINI_API_KEY assente.")
@@ -426,11 +426,12 @@ def avvia_agente():
 
     conteggio_inviati = 0
     chiamate_ai_effettuate = 0
-    MAX_CHIAMATE_AI = 3  # Protezione: massimo 3 chiamate totali per ciclo
+    MAX_CHIAMATE_AI = 8  # Fino a 8 verifiche per ciclo
+    TARGET_INVII = 2     # Si conclude appena invia 2 schede qualificate
 
     for idx, voce in enumerate(voci, start=1):
-        if conteggio_inviati >= 2 or chiamate_ai_effettuate >= MAX_CHIAMATE_AI:
-            print(f"\n[Stop di sicurezza] Limite raggiunto ({conteggio_inviati} inviati, {chiamate_ai_effettuate} chiamate AI). Gli altri verranno gestiti al prossimo run.")
+        if conteggio_inviati >= TARGET_INVII or chiamate_ai_effettuate >= MAX_CHIAMATE_AI:
+            print(f"\n[Completamento ciclo] Inviati {conteggio_inviati} schede, eseguite {chiamate_ai_effettuate} chiamate AI.")
             break
 
         id_elemento = voce["id"]
@@ -455,7 +456,9 @@ def avvia_agente():
             print(f"  -> Inoltro schede con pulsanti per i target: {destinatari}")
             inoltra_a_canali(valutazione, voce["link"], voce["fonte"])
             conteggio_inviati += 1
-        
+        else:
+            print("  -> Valutato dall'AI come non pertinente.")
+
         registra_elemento(id_elemento)
 
     print(f"\n=== Ciclo terminato. Nuove schede inoltrate: {conteggio_inviati} ===")
