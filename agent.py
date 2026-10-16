@@ -26,10 +26,10 @@ CANALI = {
 
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
 
-# Modello aggiornato come richiesto dalle API Google a fine 2026
-MODELLO_GEMINI = "gemini-3.8-flash"
+# Modelli primario e di riserva
+MODELLO_PRIMARIO = "gemini-3.8-flash"
+MODELLO_FALLBACK = "gemini-2.5-flash"
 
-# Pre-filtro per scartare contenuti non pertinenti prima delle chiamate AI
 PAROLE_CHIAVE_ENERGY = [
     "energi", "transizione", "fotovolt", "rinnovab", "gse", "mase", "mimit",
     "biometan", "idrogen", "efficienza", "pompa di calore", "pannell",
@@ -191,7 +191,7 @@ def analizza_pagina(url):
         return "", []
 
 # -------------------------------------------------------------
-# VALUTAZIONE AI (NUOVA LIBRERIA GOOGLE GENAI)
+# VALUTAZIONE AI RESILIENTE (GESTIONE 503 E 429 CON ATTESA 45s)
 # -------------------------------------------------------------
 def valuta_documento_con_ai(titolo, fonte, testo, allegati):
     prompt = f"""
@@ -203,7 +203,7 @@ def valuta_documento_con_ai(titolo, fonte, testo, allegati):
     {testo}
 
     Istruzioni:
-    Valuta se riguarda: efficienza energetica, FER, Transizione 5.0, crediti d'imposta, CER o bandi per la sostenibilità.
+    Valuta se riguarda: efficienza energetica, FER, Transizione 5.0, crediti d'imposta, CER o bandi per sostenibilità.
     Se NON pertinente, rispondi: {{"pertinente": false}}
 
     Se PERTINENTE, compila solo i target realmente interessati (tra PMI, INSTALLATORI, PROFESSIONISTI, ENTI) e includi 3 hashtag:
@@ -250,47 +250,52 @@ def valuta_documento_con_ai(titolo, fonte, testo, allegati):
     """
 
     client = genai.Client(api_key=GEMINI_API_KEY)
+    modelli = [MODELLO_PRIMARIO, MODELLO_FALLBACK]
 
-    try:
-        print(f"    [AI] Chiamata al modello: {MODELLO_GEMINI}...")
-        
-        # Nuova sintassi per forzare l'output JSON
-        response = client.models.generate_content(
-            model=MODELLO_GEMINI,
-            contents=prompt,
-            config=types.GenerateContentConfig(
-                response_mime_type="application/json",
-            ),
-        )
-        
-        raw_text = response.text.strip()
-        time.sleep(13)  # Pausa prudenziale anti 429
-        return json.loads(raw_text)
+    for mod in modelli:
+        try:
+            print(f"    [AI] Invio a {mod}...")
+            response = client.models.generate_content(
+                model=mod,
+                contents=prompt,
+                config=types.GenerateContentConfig(
+                    response_mime_type="application/json",
+                ),
+            )
+            raw_text = response.text.strip()
+            time.sleep(14)  # Rispetta il tetto delle 5 richieste/minuto
+            return json.loads(raw_text)
 
-    except Exception as e:
-        err_str = str(e)
-        if "429" in err_str or "quota" in err_str.lower():
-            print(f"    [Quota 429 su {MODELLO_GEMINI}] Attesa sblocco (35s)...")
-            time.sleep(35)
-            # Riprova una singola volta
-            try:
-                 response = client.models.generate_content(
-                    model=MODELLO_GEMINI,
-                    contents=prompt,
-                    config=types.GenerateContentConfig(
-                        response_mime_type="application/json",
-                    ),
-                 )
-                 return json.loads(response.text.strip())
-            except Exception as e2:
-                 print(f"    [Errore Retry AI] {e2}")
-                 return {"pertinente": False}
-        else:
-            print(f"    [Errore AI generico] {e}")
-            return {"pertinente": False}
+        except Exception as e:
+            err = str(e)
+            if "503" in err or "high demand" in err.lower():
+                print(f"    [503 Sovraccarico su {mod}] Attesa 10s e passaggio al fallback...")
+                time.sleep(10)
+                continue
+            elif "429" in err or "quota" in err.lower():
+                print(f"    [429 Quota su {mod}] Attesa sblocco di 45s...")
+                time.sleep(45)
+                try:
+                    response = client.models.generate_content(
+                        model=mod,
+                        contents=prompt,
+                        config=types.GenerateContentConfig(
+                            response_mime_type="application/json",
+                        ),
+                    )
+                    return json.loads(response.text.strip())
+                except Exception as retry_err:
+                    print(f"    [Retry fallito] {retry_err}")
+                    return {"pertinente": False}
+            else:
+                print(f"    [Errore su {mod}] {e}")
+                time.sleep(5)
+                continue
+
+    return {"pertinente": False}
 
 # -------------------------------------------------------------
-# DISPATCH TELEGRAM PERSONALIZZATO
+# DISPATCH TELEGRAM CON PULSANTI WHATSAPP
 # -------------------------------------------------------------
 def inoltra_a_canali(dati, url_fonte, fonte_originale):
     schede = dati.get("schede", {})
@@ -402,13 +407,11 @@ def inoltra_a_canali(dati, url_fonte, fonte_originale):
         invia_telegram(CANALI["ENTI"], msg, reply_markup=tastiera)
 
 # -------------------------------------------------------------
-# AVVIO OPERATIVO (MAX 3 BANDI QUALIFICATI PER RUN)
+# AVVIO OPERATIVO CON BLOCCO ANTI-SPAM API
 # -------------------------------------------------------------
 def avvia_agente():
     print("=== AVVIO MONITORAGGIO ENERTEKNO ===")
     
-    # Cancellazione temporanea storico per test immediato.
-    # DA RIMUOVERE UNA VOLTA TESTATO CON SUCCESSO.
     if os.path.exists("storico.db"):
         os.remove("storico.db")
 
@@ -422,15 +425,15 @@ def avvia_agente():
     print(f"Scansione completata: trovati {len(voci)} elementi complessivi.")
 
     conteggio_inviati = 0
-    LIMITE_INVIO_PER_RUN = 3  # Previene la saturazione delle quote
+    chiamate_ai_effettuate = 0
+    MAX_CHIAMATE_AI = 3  # Protezione: massimo 3 chiamate totali per ciclo
 
     for idx, voce in enumerate(voci, start=1):
-        if conteggio_inviati >= LIMITE_INVIO_PER_RUN:
-            print(f"\n[Soglia raggiunta] Inviati {LIMITE_INVIO_PER_RUN} bandi con successo. Gli altri verranno elaborati al prossimo ciclo.")
+        if conteggio_inviati >= 2 or chiamate_ai_effettuate >= MAX_CHIAMATE_AI:
+            print(f"\n[Stop di sicurezza] Limite raggiunto ({conteggio_inviati} inviati, {chiamate_ai_effettuate} chiamate AI). Gli altri verranno gestiti al prossimo run.")
             break
 
         id_elemento = voce["id"]
-        
         if elemento_gia_notificato(id_elemento):
             continue
 
@@ -443,7 +446,8 @@ def avvia_agente():
             registra_elemento(id_elemento)
             continue
 
-        print(f"\n[{idx}/{len(voci)}] Qualificato: {voce['titolo'][:45]}...")
+        print(f"\n[{idx}/{len(voci)}] Elaborazione: {voce['titolo'][:45]}...")
+        chiamate_ai_effettuate += 1
         valutazione = valuta_documento_con_ai(voce["titolo"], voce["fonte"], testo, allegati)
 
         if valutazione.get("pertinente") and valutazione.get("schede"):
