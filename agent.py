@@ -124,6 +124,40 @@ def ottieni_modello_funzionante():
     return NOME_MODELLO_ATTIVO
 
 # -------------------------------------------------------------
+# CALENDARIO GIORNATE GREEN
+# -------------------------------------------------------------
+def controlla_giornate_speciali():
+    oggi = datetime.now()
+    giorni_da_controllare = 3 if oggi.weekday() == 4 else 1
+    
+    giornate_green = {
+        "02-16": "Giornata Nazionale del Risparmio Energetico (M'illumino di Meno)",
+        "03-18": "Giornata Mondiale del Riciclo",
+        "03-22": "Giornata Mondiale dell'Acqua",
+        "04-22": "Giornata della Terra (Earth Day)",
+        "06-05": "Giornata Mondiale dell'Ambiente",
+        "07-25": "Earth Overshoot Day GLOBALE (Data indicativa)",
+        "09-22": "Giornata Mondiale senza Auto"
+    }
+
+    for i in range(1, giorni_da_controllare + 1):
+        giorno_target = oggi + timedelta(days=i)
+        chiave_data = giorno_target.strftime("%m-%d")
+        
+        if chiave_data in giornate_green:
+            nome_evento = giornate_green[chiave_data]
+            quando = "Domani" if i == 1 else ("Dopodomani" if i == 2 else "Lunedì")
+
+            messaggio = (
+                f"🌍 *PROMEMORIA GREEN*\n\n"
+                f"{quando} si celebra la *{nome_evento}*!\n\n"
+                f"🌱 Un'occasione per promuovere la sostenibilità e la transizione ecologica."
+            )
+            for chat_id in CANALI.values():
+                invia_telegram(chat_id, messaggio)
+            print(f"Inviato promemoria per: {nome_evento}")
+
+# -------------------------------------------------------------
 # RACCOLTA FONTI (RSS + Scraping Pagine Operative)
 # -------------------------------------------------------------
 def estrai_novita_fonti():
@@ -151,10 +185,15 @@ def estrai_novita_fonti():
             pass
 
     siti_web = [
+        # Sezioni operative GSE
         {"url": "https://www.gse.it/media/avvisi", "fonte": "GSE - Avvisi Operativi"},
         {"url": "https://www.gse.it/servizi-per-te/attuazione-misure-pnrr/transizione-5-0", "fonte": "GSE - Transizione 5.0"},
+        
+        # Ministeri
         {"url": "https://www.mase.gov.it/bandi", "fonte": "MASE - Bandi"},
         {"url": "https://www.mit.gov.it/comunicazione/news", "fonte": "MIT - News"},
+        
+        # Regioni
         {"url": "https://bandi.regione.veneto.it/", "fonte": "Regione Veneto - Bandi"},
         {"url": "https://bandi.regione.lombardia.it/servizi/servizio/catalogo", "fonte": "Regione Lombardia - Bandi"},
         {"url": "https://bandi.regione.piemonte.it/contributi-finanziamenti", "fonte": "Regione Piemonte - Bandi"},
@@ -289,7 +328,7 @@ def valuta_documento_con_ai(titolo, fonte, testo, allegati):
         return {"pertinente": False}
 
 # -------------------------------------------------------------
-# INOLTRO AI CANALI CORRISPONDENTI
+# DISPATCH TELEGRAM PERSONALIZZATO
 # -------------------------------------------------------------
 def inoltra_a_canali(dati, url_fonte, fonte_originale):
     schede = dati.get("schede", {})
@@ -378,53 +417,41 @@ def inoltra_a_canali(dati, url_fonte, fonte_originale):
         invia_telegram(CANALI["ENTI"], msg)
 
 # -------------------------------------------------------------
-# AVVIO OPERATIVO
+# AVVIO OPERATIVO (PRODUZIONE)
 # -------------------------------------------------------------
 def avvia_agente():
-    print("=== AVVIO DIAGNOSTICA INIZIALE ===")
+    print("=== AVVIO MONITORAGGIO ENERTEKNO ===")
     
     if not GEMINI_API_KEY:
-        print("❌ ERRORE CRITICO: GEMINI_API_KEY non trovata!")
+        print("❌ ERRORE: GEMINI_API_KEY non configurata.")
         return
-    else:
-        print(f"✅ GEMINI_API_KEY presente ({len(GEMINI_API_KEY)} caratteri)")
-        genai.configure(api_key=GEMINI_API_KEY)
-        mod_scelto = ottieni_modello_funzionante()
-        try:
-            mod = genai.GenerativeModel(mod_scelto)
-            test_ai = mod.generate_content("Rispondi solo: OK")
-            print(f"✅ Test connessione riuscito con {mod_scelto}: {test_ai.text.strip()}")
-        except Exception as e:
-            print(f"❌ Errore test generazione: {e}")
 
-    print("\n=== VERIFICA TRASMISSIONE CANALI TELEGRAM ===")
-    for target, c_id in CANALI.items():
-        invia_telegram(c_id, f"🚀 *Enertekno Advisor Attivo* | Canale *{target}* sincronizzato correttamente.")
-
+    genai.configure(api_key=GEMINI_API_KEY)
     init_db()
 
+    # Controllo ricorrenze ambientali
+    controlla_giornate_speciali()
+
     voci = estrai_novita_fonti()
-    print(f"\n=== SCANSIONE FONTI: Trovati {len(voci)} elementi ===")
+    print(f"Scansione completata: trovati {len(voci)} elementi complessivi.")
 
     conteggio_inviati = 0
     for idx, voce in enumerate(voci, start=1):
         id_elemento = voce["id"]
         
-        # Test iniziale: esamina i primi 10 elementi anche se già visti in precedenza
-        if idx > 10 and elemento_gia_notificato(id_elemento):
+        # Filtro storico: salta gli articoli già notificati
+        if elemento_gia_notificato(id_elemento):
             continue
 
         print(f"\n[{idx}/{len(voci)}] Fonte: {voce['fonte']} | Titolo: {voce['titolo'][:45]}...")
         testo, allegati = analizza_pagina(voce["link"])
-        print(f"  -> Testo estratto: {len(testo)} caratteri | Allegati: {len(allegati)}")
-
+        
         if len(testo) < 80:
-            print("  -> Testo insufficiente, elemento ignorato.")
+            print("  -> Testo non sufficiente, registrato e saltato.")
             registra_elemento(id_elemento)
             continue
 
         valutazione = valuta_documento_con_ai(voce["titolo"], voce["fonte"], testo, allegati)
-        print(f"  -> Esito AI: Pertinente = {valutazione.get('pertinente')}")
 
         if valutazione.get("pertinente") and valutazione.get("schede"):
             destinatari = list(valutazione["schede"].keys())
@@ -434,7 +461,7 @@ def avvia_agente():
         
         registra_elemento(id_elemento)
 
-    print(f"\n=== COMPLETATO: Inviate {conteggio_inviati} schede qualificate ===")
+    print(f"\n=== Ciclo terminato. Nuove schede inoltrate: {conteggio_inviati} ===")
 
 if __name__ == "__main__":
     avvia_agente()
