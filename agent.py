@@ -54,7 +54,7 @@ def registra_elemento(identificativo):
     conn.close()
 
 # -------------------------------------------------------------
-# CALENDARIO GIORNATE GREEN (Inviate a tutti i 4 canali)
+# CALENDARIO GIORNATE GREEN
 # -------------------------------------------------------------
 def controlla_giornate_speciali():
     oggi = datetime.now()
@@ -81,14 +81,14 @@ def controlla_giornate_speciali():
             messaggio = (
                 f"🌍 *PROMEMORIA GREEN*\n\n"
                 f"{quando} si celebra la *{nome_evento}*!\n\n"
-                f"🌱 Un'ottima occasione per promuovere la sostenibilità e la transizione ecologica."
+                f"🌱 Un'occasione per riflettere sull'impatto ambientale e accelerare la transizione ecologica sostenibile."
             )
-            for target, chat_id in CANALI.items():
+            for chat_id in CANALI.values():
                 invia_telegram(chat_id, messaggio)
-            print(f"Inviato promemoria globale per: {nome_evento}")
+            print(f"Inviato promemoria per: {nome_evento}")
 
 # -------------------------------------------------------------
-# RACCOLTA FONTI (Feed RSS + Pagine Istituzionali)
+# RACCOLTA FONTI (RSS + Scraping Pagine Operative)
 # -------------------------------------------------------------
 def estrai_novita_fonti():
     novita = []
@@ -115,11 +115,11 @@ def estrai_novita_fonti():
             pass
 
     siti_web = [
-        # Sezioni operative GSE per Transizione 5.0 e Avvisi tecnici
+        # Sezioni operative GSE
         {"url": "https://www.gse.it/media/avvisi", "fonte": "GSE - Avvisi Operativi"},
         {"url": "https://www.gse.it/servizi-per-te/attuazione-misure-pnrr/transizione-5-0", "fonte": "GSE - Transizione 5.0"},
         
-        # Ministeri ed Enti Nazionali
+        # Ministeri
         {"url": "https://www.mase.gov.it/bandi", "fonte": "MASE - Bandi"},
         {"url": "https://www.mase.gov.it/notizie", "fonte": "MASE - Notizie e CITE"},
         {"url": "https://www.mit.gov.it/comunicazione/news", "fonte": "MIT - News e Bandi"},
@@ -189,40 +189,69 @@ def analizza_pagina(url):
         return "", []
 
 # -------------------------------------------------------------
-# VALUTAZIONE E SMISTAMENTO DESTINATARI CON GEMINI
+# INTELLIGENZA GEMINI: ANALISI VERTICALE TARGET-BASED
 # -------------------------------------------------------------
 def valuta_documento_con_ai(titolo, fonte, testo, allegati):
     prompt = f"""
-    Sei un analista esperto di incentivi, finanza agevolata e normative per la transizione energetica.
-    Analizza il documento seguente proveniente da: {fonte}
+    Sei il Direttore Tecnico e Finanziario di Enertekno, società leader nella consulenza energetica e transizione ecologica.
+    Analizza la novità proveniente da: {fonte}
     Titolo: {titolo}
-    Allegati: {json.dumps(allegati)}
+    Allegati rilevati: {json.dumps(allegati)}
     Testo:
     {testo}
 
-    Compiti:
-    1. Valuta se la notizia riguarda strettamente: decarbonizzazione, efficienza energetica, FER (fotovoltaico, CER, biometano, idrogeno), mobilità green, economia circolare, crediti d'imposta (es. Transizione 5.0) o bandi regionali/europei.
-    2. Se pertinente, assegna uno o più target scegliendo tra:
-       - "PMI" (Imprese, investimenti agevolati, crediti d'imposta, contributi a fondo perduto)
-       - "INSTALLATORI" (Regole tecniche, piattaforme GSE operative, guide tecniche, FER, pompe di calore, allacci)
-       - "PROFESSIONISTI" (Ingegneri, progettisti, commercialisti, asseverazioni, decreti attuativi)
-       - "ENTI" (Comuni, province, scuole, PA, rigenerazione territoriale)
+    ISTRUZIONI:
+    1. Valuta se la notizia riguarda strettamente: decarbonizzazione, efficienza energetica, FER (fotovoltaico, CER, biometano, idrogeno, pompe di calore), Transizione 5.0, crediti d'imposta o bandi regionali/europei.
+    2. Se NON pertinente per nessuno dei target, restituisci: {{"pertinente": false}}
+    3. Se PERTINENTE:
+       - Assegna un "rating" intero da 1 a 5 (5 = bando imperdibile ad alto contributo/fondo perduto; 1 = adempimento secondario).
+       - Per ciascun target pertinenti (tra "PMI", "INSTALLATORI", "PROFESSIONISTI", "ENTI"), compila la relativa scheda con un linguaggio specialistico adeguato:
+         * PMI: focalizzati su ROI, risparmio, percentuale fondo perduto, requisiti dimensionali/ATECO e cosa fare subito.
+         * INSTALLATORI: focalizzati su componenti ammessi, apertura sportello/piattaforma GSE, requisiti tecnici e argomentazioni commerciali per vendere impianti.
+         * PROFESSIONISTI: cita decreti/norme esatti, vincoli DNSH, percentuali di risparmio minimo, perizie ex-ante/ex-post e regole di cumulabilità.
+         * ENTI: focalizzati su risorse totali, spese ammissibili per comuni/PA, iter per il RUP e rispetto delle tempistiche di affidamento.
 
-    Rispondi ESCLUSIVAMENTE con un JSON valido:
-    Se NON pertinente: {{"pertinente": false}}
-
-    Se pertinente:
+    Rispondi ESCLUSIVAMENTE con un JSON valido con questa struttura:
     {{
       "pertinente": true,
-      "destinatari": ["PMI", "INSTALLATORI"],
-      "categoria": "AGEVOLAZIONE_ECONOMICA" oppure "NORMATIVA_COMPLIANCE",
-      "titolo_esplicativo": "Sintesi chiara in max 10 parole",
-      "ente": "Nome dell'ente erogatore (es. GSE, MASE, Regione Veneto)",
-      "vantaggio_o_vincolo": "Sintesi agevolazione, aliquota o vincolo normativo",
-      "termini_o_scadenze": "Scadenza o decorrenza",
-      "impatto_operativo_pmi": "Cosa comporta concretamente per chi opera sul campo",
-      "documenti_utili": [{{"nome": "Nome file/guida", "url": "https://..."}}]
+      "rating": 4,
+      "schede": {{
+        "PMI": {{
+          "titolo": "Sintesi chiara e commerciale (max 10 parole)",
+          "ente": "Ente erogatore",
+          "agevolazione_liquidita": "Entità contributo, aliquota o credito d'imposta",
+          "requisiti_accesso": "Soggetti ammessi e vincoli principali",
+          "scadenza": "Scadenza bando o apertura sportello",
+          "azione_immediata": "Azione pratica consigliata per l'imprenditore"
+        }},
+        "INSTALLATORI": {{
+          "titolo": "Titolo operativo per installatori",
+          "ente": "Ente/Piattaforma",
+          "tecnologie_impianti": "Tecnologie incentivate e taglie ammesse",
+          "stato_piattaforma": "Apertura portale GSE, click day o invio pratiche",
+          "leva_commerciale": "Come proporlo ai clienti finali per chiudere contratti",
+          "scadenza": "Termini per l'installazione o invio documentazione"
+        }},
+        "PROFESSIONISTI": {{
+          "titolo": "Titolo tecnico-normativo",
+          "ente": "Autorità emanante",
+          "norma_riferimento": "Articolo di legge, decreto o circolare ufficiale",
+          "asseverazioni_dnsh": "Parametri di efficienza certificabili, DNSH o perizie richieste",
+          "cumulabilita": "Cumulabilità con altre agevolazioni",
+          "scadenza": "Termini di decorrenza o perizia"
+        }},
+        "ENTI": {{
+          "titolo": "Titolo bando per Pubblica Amministrazione",
+          "ente": "Ministero / Regione / UE",
+          "dotazione_copertura": "Fondo complessivo e % copertura a fondo perduto",
+          "spese_ammissibili": "Interventi ammessi su edifici pubblici o territorio",
+          "ruolo_rup": "Indicazioni pratiche per il RUP e l'ufficio tecnico",
+          "scadenza": "Scadenza per la candidatura o aggiudicazione"
+        }}
+      }},
+      "documenti_utili": [{{"nome": "Nome documento", "url": "https://..."}}]
     }}
+    (Compila nell'oggetto "schede" solo i target a cui la notizia è realmente utile).
     """
 
     try:
@@ -233,7 +262,7 @@ def valuta_documento_con_ai(titolo, fonte, testo, allegati):
         return {"pertinente": False}
 
 # -------------------------------------------------------------
-# NOTIFICA TELEGRAM MIRATA
+# DISPATCH TELEGRAM PERSONALIZZATO CON CTA ENERTEKNO
 # -------------------------------------------------------------
 def invia_telegram(chat_id, testo):
     url_api = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage"
@@ -246,30 +275,90 @@ def invia_telegram(chat_id, testo):
     requests.post(url_api, json=payload)
 
 def inoltra_a_canali(dati, url_fonte, fonte_originale):
-    icona = "💶 BANDO / INCENTIVO" if dati.get("categoria") == "AGEVOLAZIONE_ECONOMICA" else "⚖️ AGGIORNAMENTO NORMATIVO"
-    
-    messaggio = (
-        f"*{icona}*\n\n"
-        f"📌 *Titolo:* {dati.get('titolo_esplicativo')}\n"
-        f"🏛 *Ente/Fonte:* {dati.get('ente')} ({fonte_originale})\n"
-        f"💰/⚠️ *Dettaglio:* {dati.get('vantaggio_o_vincolo', 'N/D')}\n"
-        f"⏳ *Tempistiche:* {dati.get('termini_o_scadenze', 'N/D')}\n\n"
-        f"🎯 *Impatto pratico:*\n{dati.get('impatto_operativo_pmi')}\n\n"
-        f"🔗 [Link Ufficiale]({url_fonte})\n"
-    )
-
+    schede = dati.get("schede", {})
+    rating = dati.get("rating", 3)
+    stelle = "⭐" * max(1, min(5, int(rating)))
     allegati = dati.get("documenti_utili", [])
-    if allegati:
-        messaggio += "\n📎 *Documenti allegati:*\n"
-        for doc in allegati:
-            messaggio += f"• [{doc.get('nome', 'Scarica')}]({doc.get('url')})\n"
 
-    destinatari = dati.get("destinatari", ["PMI"])
-    for target in destinatari:
-        chat_id = CANALI.get(target)
-        if chat_id:
-            invia_telegram(chat_id, messaggio)
-            print(f"Messaggio inoltrato al canale: {target}")
+    allegati_str = ""
+    if allegati:
+        allegati_str = "\n📎 *Documenti & Linee Guida:*\n" + "".join(
+            f"• [{doc.get('nome', 'Scarica')}]({doc.get('url')})\n" for doc in allegati
+        )
+
+    # 1. CANALE PMI
+    if "PMI" in schede and CANALI.get("PMI"):
+        s = schede["PMI"]
+        msg = (
+            f"💼 *OPPORTUNITÀ INCENTIVI PER PMI*\n"
+            f"Valutazione Enertekno: {stelle}\n\n"
+            f"📌 *{s.get('titolo')}\n"
+            f"🏛 *Ente erogatore:* {s.get('ente')} ({fonte_originale})\n"
+            f"💰 *Agevolazione:* {s.get('agevolazione_liquidita')}\n"
+            f"🏢 *Chi può accedere:* {s.get('requisiti_accesso')}\n"
+            f"⏳ *Tempistiche:* {s.get('scadenza')}\n\n"
+            f"🎯 *Cosa fare subito:*\n{s.get('azione_immediata')}\n\n"
+            f"🔗 [Accedi alla fonte ufficiale]({url_fonte})\n"
+            f"{allegati_str}\n"
+            f"💡 *Vuoi sapere se la tua azienda può accedere a questo bando?*\n"
+            f"Contatta il team Enertekno per uno screening preliminare gratuito."
+        )
+        invia_telegram(CANALI["PMI"], msg)
+
+    # 2. CANALE INSTALLATORI
+    if "INSTALLATORI" in schede and CANALI.get("INSTALLATORI"):
+        s = schede["INSTALLATORI"]
+        msg = (
+            f"🔧 *RADAR TECNICO & CANTIERI*\n"
+            f"Opportunità commerciale: {stelle}\n\n"
+            f"📌 *{s.get('titolo')}*\n"
+            f"🏛 *Ente:* {s.get('ente')} ({fonte_originale})\n"
+            f"⚙️ *Tecnologie ammesse:* {s.get('tecnologie_impianti')}\n"
+            f"🖥 *Stato Portale / Invio:* {s.get('stato_piattaforma')}\n"
+            f"⏳ *Scadenza:* {s.get('scadenza')}\n\n"
+            f"💼 *Leva commerciale per i tuoi clienti:*\n{s.get('leva_commerciale')}\n\n"
+            f"🔗 [Documentazione tecnica ufficiale]({url_fonte})\n"
+            f"{allegati_str}\n"
+            f"🤝 *Hai preventivi bloccati o pratiche complesse su portali GSE?*\n"
+            f"Enertekno supporta gli installatori partner nella gestione tecnica e documentale."
+        )
+        invia_telegram(CANALI["INSTALLATORI"], msg)
+
+    # 3. CANALE PROFESSIONISTI
+    if "PROFESSIONISTI" in schede and CANALI.get("PROFESSIONISTI"):
+        s = schede["PROFESSIONISTI"]
+        msg = (
+            f"📐 *ANALISI NORMATIVA & ASSEVERAZIONI*\n"
+            f"Rilevanza tecnica: {stelle}\n\n"
+            f"📌 *{s.get('titolo')}*\n"
+            f"🏛 *Autorità emanante:* {s.get('ente')} ({fonte_originale})\n"
+            f"⚖️ *Quadro normativo:* {s.get('norma_riferimento')}\n"
+            f"📑 *Parametri tecnici & DNSH:* {s.get('asseverazioni_dnsh')}\n"
+            f"🔄 *Cumulabilità:* {s.get('cumulabilita')}\n"
+            f"⏳ *Decorrenza / Termini:* {s.get('scadenza')}\n\n"
+            f"🔗 [Testo Ufficiale / Circolare]({url_fonte})\n"
+            f"{allegati_str}\n"
+            f"🤝 *Collabora con Enertekno:* affianchiamo studi tecnici ed esperti di gestione energia con diagnosi strumentali ex-ante/ex-post e certificazioni."
+        )
+        invia_telegram(CANALI["PROFESSIONISTI"], msg)
+
+    # 4. CANALE ENTI
+    if "ENTI" in schede and CANALI.get("ENTI"):
+        s = schede["ENTI"]
+        msg = (
+            f"🏛 *FONDI & TRANSIZIONE PER LA PA*\n"
+            f"Indice di priorità: {stelle}\n\n"
+            f"📌 *{s.get('titolo')}*\n"
+            f"🏛 *Istituzione:* {s.get('ente')} ({fonte_originale})\n"
+            f"💶 *Copertura finanziaria:* {s.get('dotazione_copertura')}\n"
+            f"📋 *Interventi ammissibili:* {s.get('spese_ammissibili')}\n"
+            f"⏱ *Indicazioni operative per il RUP:*\n{s.get('ruolo_rup')}\n"
+            f"⏳ *Scadenza candidature:* {s.get('scadenza')}\n\n"
+            f"🔗 [Bando e modulistica]({url_fonte})\n"
+            f"{allegati_str}\n"
+            f"🏛 *Supporto specialistico al RUP:* Enertekno affianca la Pubblica Amministrazione dalla diagnosi energetica preliminare alla progettazione esecutiva."
+        )
+        invia_telegram(CANALI["ENTI"], msg)
 
 # -------------------------------------------------------------
 # CICLO OPERATIVO PRINCIPALE
@@ -293,8 +382,9 @@ def avvia_agente():
 
         valutazione = valuta_documento_con_ai(voce["titolo"], voce["fonte"], testo, allegati)
 
-        if valutazione.get("pertinente"):
-            print(f">>> NOVITÀ PERTINENTE: {valutazione.get('titolo_esplicativo')} -> Destinatari: {valutazione.get('destinatari')}")
+        if valutazione.get("pertinente") and valutazione.get("schede"):
+            destinatari = list(valutazione["schede"].keys())
+            print(f">>> NOTIZIA QUALIFICATA: {voce['titolo'][:40]} -> Rating {valutazione.get('rating')} | Target: {destinatari}")
             inoltra_a_canali(valutazione, voce["link"], voce["fonte"])
         
         registra_elemento(id_elemento)
