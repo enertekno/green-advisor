@@ -12,32 +12,59 @@ from google.genai import types
 from datetime import datetime, timedelta
 
 # -------------------------------------------------------------
-# CONFIGURAZIONE CANALI E WHATSAPP
+# CONFIGURAZIONE CANALI E CONTATTI
 # -------------------------------------------------------------
 TELEGRAM_BOT_TOKEN = "8670220988:AAER5AkunwXHyqxZIWEUluxm5iAJgEgClog"
 WHATSAPP_NUMERO = "393517591236"
 
 CANALI = {
-    "PMI_ENERTEKNO": "-1004401878723",          # Canale diretto Enertekno PMI
-    "OBIETTIVO_AMBIENTE": "-1004296691972",     # Sportello Energia Obiettivo Ambiente
-    "INSTALLATORI": "-1004405148343",           # Enertekno Installatori Tech
-    "PROFESSIONISTI": "-1004334924733",         # Enertekno Professionisti & Consulenti
-    "ENTI": "-1004352243891"                    # Enertekno Enti & PA
+    "PMI_ENERTEKNO": "-1004401878723",          # Canale Diretto Enertekno
+    "OBIETTIVO_AMBIENTE": "-1004296691972",     # Sportello Obiettivo Ambiente
+    "INSTALLATORI": "-1004405148343",           # Installatori Tech
+    "PROFESSIONISTI": "-1004334924733",         # Professionisti & Consulenti
+    "ENTI": "-1004352243891"                    # Enti & PA
 }
 
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
 
-MODELLO_PRIMARIO = "gemini-3.8-flash"
-MODELLO_FALLBACK = "gemini-2.5-flash"
+# Modelli ordinati per disponibilità immediata
+MODELLI_DISPONIBILI = [
+    "gemini-2.5-flash",
+    "gemini-3.8-flash"
+]
 
-PAROLE_CHIAVE_ENERGY = [
+# -------------------------------------------------------------
+# PRE-FILTRO A DOPPIA CHIAVE (RISPARMIA QUOTE GIORNALIERE)
+# -------------------------------------------------------------
+PAROLE_FINANZA = [
+    "bando", "incentiv", "fondo perduto", "credito d'imposta", "pnrr",
+    "agevolaz", "contribut", "finanziament", "avviso", "decreto"
+]
+
+PAROLE_ENERGIA = [
     "energi", "transizione", "fotovolt", "rinnovab", "gse", "mase", "mimit",
     "biometan", "idrogen", "efficienza", "pompa di calore", "pannell",
-    "bando", "incentiv", "fondo perduto", "credito d'imposta", "pnrr",
-    "comunità energet", "cer", "5.0", "decarbonizz", "clima", "sostenibil",
+    "comunità energet", "cer", "5.0", "decarbonizz", "sostenibil",
     "emissioni", "batterie", "accumulo", "allacci", "inverter", "diagnosi energetica",
-    "terziario", "albergh", "turismo", "logistica", "direzionale", "conto termico"
+    "conto termico", "terziario", "climatizzaz", "cogeneraz"
 ]
+
+PAROLE_ESCLUSIONE = [
+    "marchi+", "disegni+", "brevetti+", "startup innovativa", "voucher connettività"
+]
+
+def ha_attinenza_energetica(titolo, testo):
+    contenuto = (titolo + " " + testo).lower()
+    
+    # Scarta bandi palesemente non energetici
+    if any(esclusa in contenuto for esclusa in PAROLE_ESCLUSIONE):
+        return False
+        
+    # Deve contenere almeno un termine di incentivo E un termine energetico
+    ha_finanza = any(pf in contenuto for pf in PAROLE_FINANZA)
+    ha_energia = any(pe in contenuto for pe in PAROLE_ENERGIA)
+    
+    return ha_finanza and ha_energia
 
 # -------------------------------------------------------------
 # ARCHIVIO STORICO (SQLite)
@@ -91,21 +118,14 @@ def invia_telegram(chat_id, testo, reply_markup=None):
         if r.status_code != 200:
             payload.pop("parse_mode", None)
             r2 = requests.post(url_api, json=payload, timeout=15)
-            print(f"  [Telegram] Fallback a testo su {chat_id} (Status: {r2.status_code})")
+            print(f"  [Telegram] Fallback a testo normale su {chat_id} (Status: {r2.status_code})")
         else:
-            print(f"  [Telegram OK] Consegnato a {chat_id}")
+            print(f"  [Telegram OK] Notifica recapitata su {chat_id}")
     except Exception as e:
         print(f"  [Telegram ERRORE] {e}")
 
 # -------------------------------------------------------------
-# PRE-FILTRO LOCALE
-# -------------------------------------------------------------
-def ha_attinenza_energetica(titolo, testo):
-    contenuto = (titolo + " " + testo).lower()
-    return any(parola in contenuto for parola in PAROLE_CHIAVE_ENERGY)
-
-# -------------------------------------------------------------
-# RACCOLTA FONTI (PRIORITÀ A FONTI OPERATIVE E BANDI REGIONALI)
+# RACCOLTA FONTI (PRIORITÀ AI PORTALI GSE E REGIONALI)
 # -------------------------------------------------------------
 def estrai_novita_fonti():
     novita_prioritarie = []
@@ -156,7 +176,7 @@ def estrai_novita_fonti():
     for feed in feed_rss:
         try:
             dati = feedparser.parse(feed['url'])
-            for voce in dati.entries[:4]:
+            for voce in dati.entries[:3]:
                 if hasattr(voce, 'link'):
                     novita_secondarie.append({
                         "id": voce.link,
@@ -193,11 +213,11 @@ def analizza_pagina(url):
         return "", []
 
 # -------------------------------------------------------------
-# VALUTAZIONE AI VERTICALE
+# VALUTAZIONE AI RESILIENTE CON ROTAZIONE EFFETTIVA DEI MODELLI
 # -------------------------------------------------------------
 def valuta_documento_con_ai(titolo, fonte, testo, allegati):
     prompt = f"""
-    Sei il Direttore Tecnico e Finanziario per i servizi energetici di Enertekno e dello Sportello Obiettivo Ambiente.
+    Sei il Direttore Tecnico e Finanziario per i servizi energetici di Enertekno e Obiettivo Ambiente.
     Fonte: {fonte}
     Titolo: {titolo}
     Allegati: {json.dumps(allegati)}
@@ -205,10 +225,10 @@ def valuta_documento_con_ai(titolo, fonte, testo, allegati):
     {testo}
 
     Istruzioni:
-    Valuta se riguarda: efficienza energetica, FER, Transizione 5.0, crediti d'imposta, CER, Conto Termico, incentivi per manifattura, terziario, direzionale, alberghiero o logistica.
+    Valuta se riguarda: efficienza energetica, FER, Transizione 5.0, crediti d'imposta energia, CER, Conto Termico o incentivi per la sostenibilità di PMI, terziario, alberghi o logistica.
     Se NON pertinente, rispondi: {{"pertinente": false}}
 
-    Se PERTINENTE, compila i target interessati (tra PMI, INSTALLATORI, PROFESSIONISTI, ENTI) indicando anche i settori specifici:
+    Se PERTINENTE, compila i target realmente interessati (tra PMI, INSTALLATORI, PROFESSIONISTI, ENTI) indicando i comparti ammessi:
     {{
       "pertinente": true,
       "rating": 4,
@@ -218,8 +238,8 @@ def valuta_documento_con_ai(titolo, fonte, testo, allegati):
         "PMI": {{
           "titolo": "Sintesi chiara dell'opportunità",
           "ente": "Ente erogatore",
-          "agevolazione_liquidita": "Entità del contributo/credito",
-          "requisiti_accesso": "Soggetti e settori ammessi",
+          "agevolazione_liquidita": "Entità contributo/credito",
+          "requisiti_accesso": "Requisiti di accesso e settori ammessi",
           "scadenza": "Scadenza bando",
           "azione_immediata": "Azione consigliata per l'azienda"
         }},
@@ -253,9 +273,8 @@ def valuta_documento_con_ai(titolo, fonte, testo, allegati):
     """
 
     client = genai.Client(api_key=GEMINI_API_KEY)
-    modelli = [MODELLO_PRIMARIO, MODELLO_FALLBACK]
 
-    for mod in modelli:
+    for mod in MODELLI_DISPONIBILI:
         try:
             print(f"    [AI] Analisi con {mod}...")
             response = client.models.generate_content(
@@ -271,12 +290,15 @@ def valuta_documento_con_ai(titolo, fonte, testo, allegati):
 
         except Exception as e:
             err = str(e)
-            if "503" in err or "high demand" in err.lower():
-                print(f"    [503 Sovraccarico su {mod}] Attesa 10s e passaggio al modello fallback...")
-                time.sleep(10)
+            
+            # Se la quota giornaliera è finita su questo modello (blocco in ore), passa subito al modello successivo
+            if "RESOURCE_EXHAUSTED" in err and ("9h" in err or "quotaId" in err):
+                print(f"    [Quota Giornaliera Esaurita su {mod}] Passaggio immediato al modello di riserva...")
                 continue
+
+            # Se è il blocco al minuto (429 standard)
             elif "429" in err or "quota" in err.lower():
-                print(f"    [429 Quota su {mod}] Attesa sblocco finestra 45s...")
+                print(f"    [429 Quota al minuto su {mod}] Attesa sblocco 45s...")
                 time.sleep(45)
                 try:
                     response = client.models.generate_content(
@@ -288,17 +310,23 @@ def valuta_documento_con_ai(titolo, fonte, testo, allegati):
                     )
                     return json.loads(response.text.strip())
                 except Exception as retry_err:
-                    print(f"    [Retry fallito] {retry_err}")
-                    return {"pertinente": False}
+                    print(f"    [Retry fallito su {mod}] Passaggio al modello successivo...")
+                    continue
+
+            # Se i server di quel modello sono temporaneamente sovraccarichi (503)
+            elif "503" in err or "high demand" in err.lower():
+                print(f"    [503 Sovraccarico su {mod}] Attesa 10s e passaggio al modello successivo...")
+                time.sleep(10)
+                continue
             else:
-                print(f"    [Errore con {mod}] {e}")
+                print(f"    [Errore su {mod}] {e}")
                 time.sleep(5)
                 continue
 
     return {"pertinente": False}
 
 # -------------------------------------------------------------
-# DISPATCH MULTI-CANALE (DOPPIO BINARIO PMI + ALTRI CANALI)
+# DISPATCH CANALI TELEGRAM
 # -------------------------------------------------------------
 def inoltra_a_canali(dati, url_fonte, fonte_originale):
     schede = dati.get("schede", {})
@@ -339,29 +367,27 @@ def inoltra_a_canali(dati, url_fonte, fonte_originale):
         }
         invia_telegram(CANALI["PMI_ENERTEKNO"], msg_enertekno, reply_markup=tastiera_ek)
 
-    # 1B. CANALE OBIETTIVO AMBIENTE - SPORTELLO ENERGIA (WHITE-LABEL)
+    # 1B. CANALE OBIETTIVO AMBIENTE (CIRCOLARE TECNICA ISTITUZIONALE)
     if "PMI" in schede and CANALI.get("OBIETTIVO_AMBIENTE"):
         s = schede["PMI"]
         msg_obiettivo = (
-            f"🌱 *SPORTELLO TRANSIZIONE ENERGETICA & INCENTIVI*\n"
-            f"*Obiettivo Ambiente | Area Sostenibilità*\n"
-            f"Indice di convenienza: {stelle}\n\n"
+            f"🏢 *OBIETTIVO AMBIENTE | NOTA INFORMATIVA*\n"
+            f"*Dipartimento Sostenibilità & Transizione Energetica*\n\n"
             f"📌 *{s.get('titolo')}*\n"
+            f"🏛 *Autorità:* {s.get('ente')}\n"
             f"🏭 *Comparti ammessi:* {settori}\n"
-            f"🏛 *Istituzione:* {s.get('ente')}\n"
-            f"💶 *Contributo/Credito:* {s.get('agevolazione_liquidita')}\n"
+            f"💶 *Forma agevolativa:* {s.get('agevolazione_liquidita')}\n"
             f"📋 *Requisiti di accesso:* {s.get('requisiti_accesso')}\n"
-            f"⏳ *Scadenza:* {s.get('scadenza')}\n\n"
-            f"💡 *Indicazione operativa per l'impresa:*\n{s.get('azione_immediata')}\n"
+            f"⏳ *Termini presentazione:* {s.get('scadenza')}\n\n"
+            f"⚖️ *Indicazione operativa per l'impresa:*\n{s.get('azione_immediata')}\n"
             f"{allegati_str}\n"
             f"{hashtag} #ObiettivoAmbiente #Sostenibilita"
         )
-        # Il messaggio WA permette di identificare all'istante che il lead arriva dal loro canale
         testo_wa_oa = quote(f"Salve, vi contatto tramite lo Sportello Energia di Obiettivo Ambiente per una verifica sul bando: {s.get('titolo')}")
         tastiera_oa = {
             "inline_keyboard": [
-                [{"text": "💬 Richiedi Check-up Gratuito su WhatsApp", "url": f"https://wa.me/{WHATSAPP_NUMERO}?text={testo_wa_oa}"}],
-                [{"text": "📄 Scheda Ufficiale & Dettagli", "url": url_fonte}]
+                [{"text": "💬 Richiedi Pre-screening Tecnico", "url": f"https://wa.me/{WHATSAPP_NUMERO}?text={testo_wa_oa}"}],
+                [{"text": "📄 Documentazione & Bando Ufficiale", "url": url_fonte}]
             ]
         }
         invia_telegram(CANALI["OBIETTIVO_AMBIENTE"], msg_obiettivo, reply_markup=tastiera_oa)
@@ -455,8 +481,8 @@ def avvia_agente():
 
     conteggio_inviati = 0
     chiamate_ai_effettuate = 0
-    MAX_CHIAMATE_AI = 8  # Fino a 8 verifiche per esecuzione
-    TARGET_INVII = 2     # Stop dopo 2 bandi qualificati inoltrati
+    MAX_CHIAMATE_AI = 6  # Massimo 6 chiamate per ciclo per proteggere il plafond
+    TARGET_INVII = 2     # Stop non appena inoltra 2 schede qualificate
 
     for idx, voce in enumerate(voci, start=1):
         if conteggio_inviati >= TARGET_INVII or chiamate_ai_effettuate >= MAX_CHIAMATE_AI:
@@ -472,6 +498,7 @@ def avvia_agente():
             registra_elemento(id_elemento)
             continue
 
+        # Filtro selettivo a costo zero
         if not ha_attinenza_energetica(voce["titolo"], testo):
             registra_elemento(id_elemento)
             continue
