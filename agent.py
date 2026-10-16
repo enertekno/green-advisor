@@ -1,4 +1,5 @@
 import os
+import re
 import json
 import sqlite3
 import requests
@@ -20,6 +21,7 @@ CANALI = {
 }
 
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
+NOME_MODELLO_ATTIVO = None
 
 # -------------------------------------------------------------
 # GESTIONE ARCHIVIO STORICO (SQLite)
@@ -52,38 +54,86 @@ def registra_elemento(identificativo):
     conn.close()
 
 # -------------------------------------------------------------
-# INVIO TELEGRAM CON DIAGNOSTICA
+# TRASMISSIONE TELEGRAM PROTETTA
 # -------------------------------------------------------------
 def invia_telegram(chat_id, testo):
-    url_api = f"[https://api.telegram.org/bot](https://api.telegram.org/bot){TELEGRAM_BOT_TOKEN}/sendMessage"
+    token = str(TELEGRAM_BOT_TOKEN).strip()
+    url_api = f"https://api.telegram.org/bot{token}/sendMessage"
+    
+    # Rimuove eventuali caratteri Markdown accidentali nell'URL
+    url_api = re.sub(r'\[.*?\]\((.*?)\)', r'\1', url_api).replace("[", "").replace("]", "")
+
     payload = {
         "chat_id": chat_id,
         "text": testo,
         "parse_mode": "Markdown",
         "disable_web_page_preview": True
     }
-    r = requests.post(url_api, json=payload)
-    if r.status_code != 200:
-        # Fallback a testo semplice in caso di formattazione non conforme
-        payload.pop("parse_mode", None)
-        r2 = requests.post(url_api, json=payload)
-        print(f"  [Telegram] Fallback a testo semplice su {chat_id} (Status: {r2.status_code})")
-        if r2.status_code != 200:
-            print(f"  [Telegram ERRORE] Dettaglio: {r2.text}")
-    else:
-        print(f"  [Telegram OK] Messaggio recapitato a {chat_id}")
+    try:
+        r = requests.post(url_api, json=payload, timeout=15)
+        if r.status_code != 200:
+            payload.pop("parse_mode", None)
+            r2 = requests.post(url_api, json=payload, timeout=15)
+            print(f"  [Telegram] Inviato in testo semplice a {chat_id} (Status: {r2.status_code})")
+        else:
+            print(f"  [Telegram OK] Consegnato a {chat_id}")
+    except Exception as e:
+        print(f"  [Telegram ERRORE] Impossibile inviare a {chat_id}: {e}")
 
 # -------------------------------------------------------------
-# RACCOLTA FONTI
+# SELEZIONE AUTOMATICA MODELLO GEMINI
+# -------------------------------------------------------------
+def ottieni_modello_funzionante():
+    global NOME_MODELLO_ATTIVO
+    if NOME_MODELLO_ATTIVO:
+        return NOME_MODELLO_ATTIVO
+
+    preferiti = [
+        "gemini-2.5-flash",
+        "gemini-2.0-flash",
+        "gemini-2.0-flash-exp",
+        "gemini-1.5-flash-latest",
+        "gemini-1.5-flash",
+        "gemini-1.5-pro",
+        "gemini-pro"
+    ]
+
+    try:
+        modelli_raw = list(genai.list_models())
+        disponibili = [
+            m.name.replace("models/", "")
+            for m in modelli_raw
+            if "generateContent" in getattr(m, "supported_generation_methods", [])
+        ]
+        print(f"Modelli abilitati sulla tua chiave API: {disponibili}")
+
+        for p in preferiti:
+            if p in disponibili:
+                NOME_MODELLO_ATTIVO = p
+                print(f"Modello selezionato: {NOME_MODELLO_ATTIVO}")
+                return NOME_MODELLO_ATTIVO
+
+        if disponibili:
+            NOME_MODELLO_ATTIVO = disponibili[0]
+            print(f"Modello fallback selezionato: {NOME_MODELLO_ATTIVO}")
+            return NOME_MODELLO_ATTIVO
+    except Exception as e:
+        print(f"Controllo modelli fallito ({e}), fallback a gemini-2.0-flash")
+
+    NOME_MODELLO_ATTIVO = "gemini-2.0-flash"
+    return NOME_MODELLO_ATTIVO
+
+# -------------------------------------------------------------
+# RACCOLTA FONTI (RSS + Scraping Pagine Operative)
 # -------------------------------------------------------------
 def estrai_novita_fonti():
     novita = []
     
     feed_rss = [
-        {"url": "[https://www.gazzettaufficiale.it/rss/SG](https://www.gazzettaufficiale.it/rss/SG)", "fonte": "Gazzetta Ufficiale"},
-        {"url": "[https://www.mimit.gov.it/it/incentivi?format=feed&type=rss](https://www.mimit.gov.it/it/incentivi?format=feed&type=rss)", "fonte": "MIMIT - Incentivi"},
-        {"url": "[https://www.gse.it/_layouts/15/GSE_RSS/RSSNewsDati.aspx](https://www.gse.it/_layouts/15/GSE_RSS/RSSNewsDati.aspx)", "fonte": "GSE - News"},
-        {"url": "[https://ec.europa.eu/commission/presscorner/api/rss?language=it](https://ec.europa.eu/commission/presscorner/api/rss?language=it)", "fonte": "Commissione Europea"}
+        {"url": "https://www.gazzettaufficiale.it/rss/SG", "fonte": "Gazzetta Ufficiale"},
+        {"url": "https://www.mimit.gov.it/it/incentivi?format=feed&type=rss", "fonte": "MIMIT - Incentivi"},
+        {"url": "https://www.gse.it/_layouts/15/GSE_RSS/RSSNewsDati.aspx", "fonte": "GSE - News"},
+        {"url": "https://ec.europa.eu/commission/presscorner/api/rss?language=it", "fonte": "Commissione Europea"}
     ]
 
     for feed in feed_rss:
@@ -97,18 +147,18 @@ def estrai_novita_fonti():
                         "link": voce.link,
                         "fonte": feed['fonte']
                     })
-        except Exception as e:
-            print(f"Errore RSS {feed['fonte']}: {e}")
+        except Exception:
+            pass
 
     siti_web = [
-        {"url": "[https://www.gse.it/media/avvisi](https://www.gse.it/media/avvisi)", "fonte": "GSE - Avvisi Operativi"},
-        {"url": "[https://www.gse.it/servizi-per-te/attuazione-misure-pnrr/transizione-5-0](https://www.gse.it/servizi-per-te/attuazione-misure-pnrr/transizione-5-0)", "fonte": "GSE - Transizione 5.0"},
-        {"url": "[https://www.mase.gov.it/bandi](https://www.mase.gov.it/bandi)", "fonte": "MASE - Bandi"},
-        {"url": "[https://www.mit.gov.it/comunicazione/news](https://www.mit.gov.it/comunicazione/news)", "fonte": "MIT - News"},
-        {"url": "[https://bandi.regione.veneto.it/](https://bandi.regione.veneto.it/)", "fonte": "Regione Veneto - Bandi"},
-        {"url": "[https://www.bandi.regione.lombardia.it/servizi/servizio/catalogo](https://www.bandi.regione.lombardia.it/servizi/servizio/catalogo)", "fonte": "Regione Lombardia - Bandi"},
-        {"url": "[https://bandi.regione.piemonte.it/contributi-finanziamenti](https://bandi.regione.piemonte.it/contributi-finanziamenti)", "fonte": "Regione Piemonte - Bandi"},
-        {"url": "[https://imprese.regione.emilia-romagna.it/opportunita](https://imprese.regione.emilia-romagna.it/opportunita)", "fonte": "Regione Emilia-Romagna - Opportunità"}
+        {"url": "https://www.gse.it/media/avvisi", "fonte": "GSE - Avvisi Operativi"},
+        {"url": "https://www.gse.it/servizi-per-te/attuazione-misure-pnrr/transizione-5-0", "fonte": "GSE - Transizione 5.0"},
+        {"url": "https://www.mase.gov.it/bandi", "fonte": "MASE - Bandi"},
+        {"url": "https://www.mit.gov.it/comunicazione/news", "fonte": "MIT - News"},
+        {"url": "https://bandi.regione.veneto.it/", "fonte": "Regione Veneto - Bandi"},
+        {"url": "https://bandi.regione.lombardia.it/servizi/servizio/catalogo", "fonte": "Regione Lombardia - Bandi"},
+        {"url": "https://bandi.regione.piemonte.it/contributi-finanziamenti", "fonte": "Regione Piemonte - Bandi"},
+        {"url": "https://imprese.regione.emilia-romagna.it/opportunita", "fonte": "Regione Emilia-Romagna - Opportunità"}
     ]
 
     for sito in siti_web:
@@ -132,7 +182,7 @@ def estrai_novita_fonti():
                     trovati += 1
                     if trovati >= 3:
                         break
-        except Exception as e:
+        except Exception:
             pass
 
     return novita
@@ -157,11 +207,11 @@ def analizza_pagina(url):
 
         testo = " ".join(soup.stripped_strings)
         return testo[:10000], allegati[:4]
-    except Exception as e:
+    except Exception:
         return "", []
 
 # -------------------------------------------------------------
-# ANALISI GEMINI CON LOG VERBOSI
+# ANALISI VERTICALE TARGET-BASED CON GEMINI
 # -------------------------------------------------------------
 def valuta_documento_con_ai(titolo, fonte, testo, allegati):
     prompt = f"""
@@ -173,7 +223,7 @@ def valuta_documento_con_ai(titolo, fonte, testo, allegati):
     {testo}
 
     Istruzioni:
-    Valuta se riguarda la transizione energetica, rinnovabili (FER), efficienza energetica, crediti d'imposta (Transizione 5.0), bandi o normative ambientali.
+    Valuta se riguarda transizione energetica, rinnovabili (FER), efficienza energetica, crediti d'imposta (Transizione 5.0), bandi o normative ambientali.
     Se NON pertinente, rispondi: {{"pertinente": false}}
 
     Se PERTINENTE, rispondi con un JSON valido strutturato così:
@@ -220,11 +270,12 @@ def valuta_documento_con_ai(titolo, fonte, testo, allegati):
     """
 
     try:
-        model = genai.GenerativeModel("gemini-1.5-flash")
+        modello_nome = ottieni_modello_funzionante()
+        model = genai.GenerativeModel(modello_nome)
         res = model.generate_content(prompt)
         raw_text = res.text.strip()
         
-        # Pulizia blocchi markdown
+        # Pulizia da blocchi di formattazione markdown
         if raw_text.startswith("```json"):
             raw_text = raw_text[7:]
         if raw_text.startswith("```"):
@@ -234,11 +285,11 @@ def valuta_documento_con_ai(titolo, fonte, testo, allegati):
         
         return json.loads(raw_text.strip())
     except Exception as e:
-        print(f"    [Errore Gemini] {e}")
+        print(f"    [Errore elaborazione Gemini] {e}")
         return {"pertinente": False}
 
 # -------------------------------------------------------------
-# DISPATCH TELEGRAM PERSONALIZZATO
+# INOLTRO AI CANALI CORRISPONDENTI
 # -------------------------------------------------------------
 def inoltra_a_canali(dati, url_fonte, fonte_originale):
     schede = dati.get("schede", {})
@@ -327,40 +378,39 @@ def inoltra_a_canali(dati, url_fonte, fonte_originale):
         invia_telegram(CANALI["ENTI"], msg)
 
 # -------------------------------------------------------------
-# AVVIO OPERATIVO CON VERIFICA CONNESSIONI
+# AVVIO OPERATIVO
 # -------------------------------------------------------------
 def avvia_agente():
     print("=== AVVIO DIAGNOSTICA INIZIALE ===")
     
-    # 1. Verifica configurazione Gemini
     if not GEMINI_API_KEY:
-        print("❌ ERRORE CRITICO: GEMINI_API_KEY non trovata nelle variabili d'ambiente!")
+        print("❌ ERRORE CRITICO: GEMINI_API_KEY non trovata!")
+        return
     else:
-        print(f"✅ GEMINI_API_KEY presente (lunghezza: {len(GEMINI_API_KEY)} caratteri)")
+        print(f"✅ GEMINI_API_KEY presente ({len(GEMINI_API_KEY)} caratteri)")
         genai.configure(api_key=GEMINI_API_KEY)
+        mod_scelto = ottieni_modello_funzionante()
         try:
-            mod = genai.GenerativeModel("gemini-1.5-flash")
+            mod = genai.GenerativeModel(mod_scelto)
             test_ai = mod.generate_content("Rispondi solo: OK")
-            print(f"✅ Test connessione Gemini riuscito: {test_ai.text.strip()}")
+            print(f"✅ Test connessione riuscito con {mod_scelto}: {test_ai.text.strip()}")
         except Exception as e:
-            print(f"❌ ERRORE connessione Gemini API: {e}")
+            print(f"❌ Errore test generazione: {e}")
 
-    # 2. Verifica canali Telegram con notifica di sincronizzazione
     print("\n=== VERIFICA TRASMISSIONE CANALI TELEGRAM ===")
     for target, c_id in CANALI.items():
         invia_telegram(c_id, f"🚀 *Enertekno Advisor Attivo* | Canale *{target}* sincronizzato correttamente.")
 
     init_db()
 
-    # 3. Scansione elementi
     voci = estrai_novita_fonti()
     print(f"\n=== SCANSIONE FONTI: Trovati {len(voci)} elementi ===")
 
-    conteggio_analizzati = 0
+    conteggio_inviati = 0
     for idx, voce in enumerate(voci, start=1):
         id_elemento = voce["id"]
         
-        # Test forzato: salta il controllo storico per i primi 10 elementi
+        # Test iniziale: esamina i primi 10 elementi anche se già visti in precedenza
         if idx > 10 and elemento_gia_notificato(id_elemento):
             continue
 
@@ -380,11 +430,11 @@ def avvia_agente():
             destinatari = list(valutazione["schede"].keys())
             print(f"  -> Inoltro schede per i target: {destinatari}")
             inoltra_a_canali(valutazione, voce["link"], voce["fonte"])
-            conteggio_analizzati += 1
+            conteggio_inviati += 1
         
         registra_elemento(id_elemento)
 
-    print(f"\n=== COMPLETATO: Inviate {conteggio_analizzati} schede qualificate ===")
+    print(f"\n=== COMPLETATO: Inviate {conteggio_inviati} schede qualificate ===")
 
 if __name__ == "__main__":
     avvia_agente()
