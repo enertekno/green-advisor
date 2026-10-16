@@ -12,16 +12,17 @@ from google.genai import types
 from datetime import datetime, timedelta
 
 # -------------------------------------------------------------
-# CONFIGURAZIONE BOT, CANALI E WHATSAPP
+# CONFIGURAZIONE CANALI E WHATSAPP
 # -------------------------------------------------------------
 TELEGRAM_BOT_TOKEN = "8670220988:AAER5AkunwXHyqxZIWEUluxm5iAJgEgClog"
 WHATSAPP_NUMERO = "393517591236"
 
 CANALI = {
-    "PMI": "-1004401878723",            # Enertekno - Imprese & PMI
-    "INSTALLATORI": "-1004405148343",   # Enertekno - Installatori Tech
-    "PROFESSIONISTI": "-1004334924733", # Enertekno - Professionisti & Consulenti
-    "ENTI": "-1004352243891"            # Enertekno - Enti & PA
+    "PMI_ENERTEKNO": "-1004401878723",          # Canale diretto Enertekno PMI
+    "OBIETTIVO_AMBIENTE": "-1004296691972",     # Sportello Energia Obiettivo Ambiente
+    "INSTALLATORI": "-1004405148343",           # Enertekno Installatori Tech
+    "PROFESSIONISTI": "-1004334924733",         # Enertekno Professionisti & Consulenti
+    "ENTI": "-1004352243891"                    # Enertekno Enti & PA
 }
 
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
@@ -34,7 +35,8 @@ PAROLE_CHIAVE_ENERGY = [
     "biometan", "idrogen", "efficienza", "pompa di calore", "pannell",
     "bando", "incentiv", "fondo perduto", "credito d'imposta", "pnrr",
     "comunità energet", "cer", "5.0", "decarbonizz", "clima", "sostenibil",
-    "emissioni", "batterie", "accumulo", "allacci", "inverter", "diagnosi energetica"
+    "emissioni", "batterie", "accumulo", "allacci", "inverter", "diagnosi energetica",
+    "terziario", "albergh", "turismo", "logistica", "direzionale", "conto termico"
 ]
 
 # -------------------------------------------------------------
@@ -68,7 +70,7 @@ def registra_elemento(identificativo):
     conn.close()
 
 # -------------------------------------------------------------
-# TRASMISSIONE TELEGRAM CON PULSANTI
+# TRASMISSIONE TELEGRAM
 # -------------------------------------------------------------
 def invia_telegram(chat_id, testo, reply_markup=None):
     token = str(TELEGRAM_BOT_TOKEN).strip()
@@ -89,9 +91,9 @@ def invia_telegram(chat_id, testo, reply_markup=None):
         if r.status_code != 200:
             payload.pop("parse_mode", None)
             r2 = requests.post(url_api, json=payload, timeout=15)
-            print(f"  [Telegram] Inviato in formato testo su {chat_id} (Status: {r2.status_code})")
+            print(f"  [Telegram] Fallback a testo su {chat_id} (Status: {r2.status_code})")
         else:
-            print(f"  [Telegram OK] Consegnato su {chat_id}")
+            print(f"  [Telegram OK] Consegnato a {chat_id}")
     except Exception as e:
         print(f"  [Telegram ERRORE] {e}")
 
@@ -103,18 +105,17 @@ def ha_attinenza_energetica(titolo, testo):
     return any(parola in contenuto for parola in PAROLE_CHIAVE_ENERGY)
 
 # -------------------------------------------------------------
-# RACCOLTA FONTI (CON PRIORITÀ ALLE FONTI OPERATIVE GSE/BANDI)
+# RACCOLTA FONTI (PRIORITÀ A FONTI OPERATIVE E BANDI REGIONALI)
 # -------------------------------------------------------------
 def estrai_novita_fonti():
     novita_prioritarie = []
     novita_secondarie = []
 
-    # 1. Pagine ad alta concentrazione di bandi energetici
     siti_prioritari = [
         {"url": "https://www.gse.it/servizi-per-te/attuazione-misure-pnrr/transizione-5-0", "fonte": "GSE - Transizione 5.0"},
         {"url": "https://www.gse.it/media/avvisi", "fonte": "GSE - Avvisi Operativi"},
-        {"url": "https://imprese.regione.emilia-romagna.it/opportunita", "fonte": "Regione Emilia-Romagna - Opportunità"},
         {"url": "https://bandi.regione.veneto.it/", "fonte": "Regione Veneto - Bandi"},
+        {"url": "https://imprese.regione.emilia-romagna.it/opportunita", "fonte": "Regione Emilia-Romagna - Opportunità"},
         {"url": "https://bandi.regione.lombardia.it/servizi/servizio/catalogo", "fonte": "Regione Lombardia - Bandi"},
         {"url": "https://bandi.regione.piemonte.it/contributi-finanziamenti", "fonte": "Regione Piemonte - Bandi"},
         {"url": "https://www.mase.gov.it/bandi", "fonte": "MASE - Bandi"},
@@ -129,7 +130,7 @@ def estrai_novita_fonti():
             for a in soup.find_all('a', href=True):
                 href = a['href']
                 testo = a.get_text(strip=True)
-                if len(testo) > 20 and any(k in href.lower() for k in ['bando', 'news', 'avviso', 'contribut', 'transizione']):
+                if len(testo) > 20 and any(k in href.lower() for k in ['bando', 'news', 'avviso', 'contribut', 'transizione', 'efficienza']):
                     if href.startswith('/'):
                         from urllib.parse import urljoin
                         href = urljoin(sito['url'], href)
@@ -145,7 +146,6 @@ def estrai_novita_fonti():
         except Exception:
             pass
 
-    # 2. Feed RSS istituzionali
     feed_rss = [
         {"url": "https://www.mimit.gov.it/it/incentivi?format=feed&type=rss", "fonte": "MIMIT - Incentivi"},
         {"url": "https://www.gse.it/_layouts/15/GSE_RSS/RSSNewsDati.aspx", "fonte": "GSE - News"},
@@ -167,7 +167,6 @@ def estrai_novita_fonti():
         except Exception:
             pass
 
-    # Le fonti operative vengono analizzate per prime
     return novita_prioritarie + novita_secondarie
 
 def analizza_pagina(url):
@@ -194,11 +193,11 @@ def analizza_pagina(url):
         return "", []
 
 # -------------------------------------------------------------
-# VALUTAZIONE AI RESILIENTE
+# VALUTAZIONE AI VERTICALE
 # -------------------------------------------------------------
 def valuta_documento_con_ai(titolo, fonte, testo, allegati):
     prompt = f"""
-    Sei il Direttore Tecnico e Finanziario di Enertekno.
+    Sei il Direttore Tecnico e Finanziario per i servizi energetici di Enertekno e dello Sportello Obiettivo Ambiente.
     Fonte: {fonte}
     Titolo: {titolo}
     Allegati: {json.dumps(allegati)}
@@ -206,36 +205,37 @@ def valuta_documento_con_ai(titolo, fonte, testo, allegati):
     {testo}
 
     Istruzioni:
-    Valuta se riguarda: efficienza energetica, FER, Transizione 5.0, crediti d'imposta, CER o bandi per la sostenibilità.
+    Valuta se riguarda: efficienza energetica, FER, Transizione 5.0, crediti d'imposta, CER, Conto Termico, incentivi per manifattura, terziario, direzionale, alberghiero o logistica.
     Se NON pertinente, rispondi: {{"pertinente": false}}
 
-    Se PERTINENTE, compila solo i target realmente interessati (tra PMI, INSTALLATORI, PROFESSIONISTI, ENTI) e includi 3 hashtag:
+    Se PERTINENTE, compila i target interessati (tra PMI, INSTALLATORI, PROFESSIONISTI, ENTI) indicando anche i settori specifici:
     {{
       "pertinente": true,
       "rating": 4,
-      "hashtag": "#Transizione50 #Fotovoltaico #FondoPerduto",
+      "settori_coinvolti": "Manifattura, Terziario, Logistica, Alberghi",
+      "hashtag": "#Transizione50 #EfficienzaEnergetica #FondoPerduto",
       "schede": {{
         "PMI": {{
-          "titolo": "Sintesi chiara",
-          "ente": "Ente",
-          "agevolazione_liquidita": "Entità contributo/credito",
-          "requisiti_accesso": "Soggetti ammessi",
-          "scadenza": "Scadenza",
-          "azione_immediata": "Azione consigliata"
+          "titolo": "Sintesi chiara dell'opportunità",
+          "ente": "Ente erogatore",
+          "agevolazione_liquidita": "Entità del contributo/credito",
+          "requisiti_accesso": "Soggetti e settori ammessi",
+          "scadenza": "Scadenza bando",
+          "azione_immediata": "Azione consigliata per l'azienda"
         }},
         "INSTALLATORI": {{
           "titolo": "Titolo operativo",
           "ente": "Ente",
           "tecnologie_impianti": "Tecnologie ammesse",
           "stato_piattaforma": "Iter/Portale",
-          "leva_commerciale": "Argomento di vendita",
+          "leva_commerciale": "Argomento per chiudere cantieri",
           "scadenza": "Scadenza"
         }},
         "PROFESSIONISTI": {{
           "titolo": "Titolo normativo",
           "ente": "Autorità",
-          "norma_riferimento": "Articolo/Decreto",
-          "asseverazioni_dnsh": "Parametri e perizie",
+          "norma_riferimento": "Quadro normativo",
+          "asseverazioni_dnsh": "Parametri e perizie necessarie",
           "cumulabilita": "Cumulabilità",
           "scadenza": "Termini"
         }},
@@ -257,7 +257,7 @@ def valuta_documento_con_ai(titolo, fonte, testo, allegati):
 
     for mod in modelli:
         try:
-            print(f"    [AI] Invio a {mod}...")
+            print(f"    [AI] Analisi con {mod}...")
             response = client.models.generate_content(
                 model=mod,
                 contents=prompt,
@@ -272,11 +272,11 @@ def valuta_documento_con_ai(titolo, fonte, testo, allegati):
         except Exception as e:
             err = str(e)
             if "503" in err or "high demand" in err.lower():
-                print(f"    [503 Sovraccarico su {mod}] Attesa 10s e passaggio al fallback...")
+                print(f"    [503 Sovraccarico su {mod}] Attesa 10s e passaggio al modello fallback...")
                 time.sleep(10)
                 continue
             elif "429" in err or "quota" in err.lower():
-                print(f"    [429 Quota su {mod}] Attesa sblocco di 45s...")
+                print(f"    [429 Quota su {mod}] Attesa sblocco finestra 45s...")
                 time.sleep(45)
                 try:
                     response = client.models.generate_content(
@@ -291,19 +291,20 @@ def valuta_documento_con_ai(titolo, fonte, testo, allegati):
                     print(f"    [Retry fallito] {retry_err}")
                     return {"pertinente": False}
             else:
-                print(f"    [Errore su {mod}] {e}")
+                print(f"    [Errore con {mod}] {e}")
                 time.sleep(5)
                 continue
 
     return {"pertinente": False}
 
 # -------------------------------------------------------------
-# DISPATCH TELEGRAM CON PULSANTI WHATSAPP
+# DISPATCH MULTI-CANALE (DOPPIO BINARIO PMI + ALTRI CANALI)
 # -------------------------------------------------------------
 def inoltra_a_canali(dati, url_fonte, fonte_originale):
     schede = dati.get("schede", {})
     rating = dati.get("rating", 3)
     stelle = "⭐" * max(1, min(5, int(rating)))
+    settori = dati.get("settori_coinvolti", "PMI, Industria, Terziario")
     hashtag = dati.get("hashtag", "#TransizioneEcologica #Enertekno")
     allegati = dati.get("documenti_utili", [])
 
@@ -313,13 +314,14 @@ def inoltra_a_canali(dati, url_fonte, fonte_originale):
             f"• [{doc.get('nome', 'Scarica')}]({doc.get('url')})\n" for doc in allegati
         )
 
-    # 1. CANALE PMI
-    if "PMI" in schede and CANALI.get("PMI"):
+    # 1A. CANALE DIRETTO ENERTEKNO - PMI
+    if "PMI" in schede and CANALI.get("PMI_ENERTEKNO"):
         s = schede["PMI"]
-        msg = (
-            f"💼 *OPPORTUNITÀ INCENTIVI PER PMI*\n"
+        msg_enertekno = (
+            f"💼 *OPPORTUNITÀ INCENTIVI PER PMI & TERZIARIO*\n"
             f"Valutazione Enertekno: {stelle}\n\n"
             f"📌 *{s.get('titolo')}*\n"
+            f"🏭 *Settori target:* {settori}\n"
             f"🏛 *Ente:* {s.get('ente')} ({fonte_originale})\n"
             f"💰 *Agevolazione:* {s.get('agevolazione_liquidita')}\n"
             f"🏢 *Chi può accedere:* {s.get('requisiti_accesso')}\n"
@@ -328,14 +330,41 @@ def inoltra_a_canali(dati, url_fonte, fonte_originale):
             f"{allegati_str}\n"
             f"{hashtag}"
         )
-        testo_wa = quote(f"Salve Enertekno, vorrei richiedere un pre-screening per la mia azienda sul bando: {s.get('titolo')}")
-        tastiera = {
+        testo_wa_ek = quote(f"Salve Enertekno, vorrei richiedere un pre-screening sul bando: {s.get('titolo')}")
+        tastiera_ek = {
             "inline_keyboard": [
-                [{"text": "💬 Richiedi Pre-screening su WhatsApp", "url": f"https://wa.me/{WHATSAPP_NUMERO}?text={testo_wa}"}],
+                [{"text": "💬 Richiedi Pre-screening Enertekno", "url": f"https://wa.me/{WHATSAPP_NUMERO}?text={testo_wa_ek}"}],
                 [{"text": "📄 Scheda Ufficiale & Fonte", "url": url_fonte}]
             ]
         }
-        invia_telegram(CANALI["PMI"], msg, reply_markup=tastiera)
+        invia_telegram(CANALI["PMI_ENERTEKNO"], msg_enertekno, reply_markup=tastiera_ek)
+
+    # 1B. CANALE OBIETTIVO AMBIENTE - SPORTELLO ENERGIA (WHITE-LABEL)
+    if "PMI" in schede and CANALI.get("OBIETTIVO_AMBIENTE"):
+        s = schede["PMI"]
+        msg_obiettivo = (
+            f"🌱 *SPORTELLO TRANSIZIONE ENERGETICA & INCENTIVI*\n"
+            f"*Obiettivo Ambiente | Area Sostenibilità*\n"
+            f"Indice di convenienza: {stelle}\n\n"
+            f"📌 *{s.get('titolo')}*\n"
+            f"🏭 *Comparti ammessi:* {settori}\n"
+            f"🏛 *Istituzione:* {s.get('ente')}\n"
+            f"💶 *Contributo/Credito:* {s.get('agevolazione_liquidita')}\n"
+            f"📋 *Requisiti di accesso:* {s.get('requisiti_accesso')}\n"
+            f"⏳ *Scadenza:* {s.get('scadenza')}\n\n"
+            f"💡 *Indicazione operativa per l'impresa:*\n{s.get('azione_immediata')}\n"
+            f"{allegati_str}\n"
+            f"{hashtag} #ObiettivoAmbiente #Sostenibilita"
+        )
+        # Il messaggio WA permette di identificare all'istante che il lead arriva dal loro canale
+        testo_wa_oa = quote(f"Salve, vi contatto tramite lo Sportello Energia di Obiettivo Ambiente per una verifica sul bando: {s.get('titolo')}")
+        tastiera_oa = {
+            "inline_keyboard": [
+                [{"text": "💬 Richiedi Check-up Gratuito su WhatsApp", "url": f"https://wa.me/{WHATSAPP_NUMERO}?text={testo_wa_oa}"}],
+                [{"text": "📄 Scheda Ufficiale & Dettagli", "url": url_fonte}]
+            ]
+        }
+        invia_telegram(CANALI["OBIETTIVO_AMBIENTE"], msg_obiettivo, reply_markup=tastiera_oa)
 
     # 2. CANALE INSTALLATORI
     if "INSTALLATORI" in schede and CANALI.get("INSTALLATORI"):
@@ -352,7 +381,7 @@ def inoltra_a_canali(dati, url_fonte, fonte_originale):
             f"{allegati_str}\n"
             f"{hashtag}"
         )
-        testo_wa = quote(f"Salve Enertekno, ho pratiche/clienti interessati a: {s.get('titolo')}. Vorrei supporto tecnico.")
+        testo_wa = quote(f"Salve Enertekno, ho pratiche/clienti per: {s.get('titolo')}. Vorrei supporto tecnico.")
         tastiera = {
             "inline_keyboard": [
                 [{"text": "💬 Supporto Pratiche su WhatsApp", "url": f"https://wa.me/{WHATSAPP_NUMERO}?text={testo_wa}"}],
@@ -376,7 +405,7 @@ def inoltra_a_canali(dati, url_fonte, fonte_originale):
             f"{allegati_str}\n"
             f"{hashtag}"
         )
-        testo_wa = quote(f"Salve Enertekno, vorrei approfondire la conformità e diagnosi energetica per: {s.get('titolo')}")
+        testo_wa = quote(f"Salve Enertekno, vorrei approfondire la conformità tecnica per: {s.get('titolo')}")
         tastiera = {
             "inline_keyboard": [
                 [{"text": "💬 Collabora con Enertekno su WhatsApp", "url": f"https://wa.me/{WHATSAPP_NUMERO}?text={testo_wa}"}],
@@ -400,7 +429,7 @@ def inoltra_a_canali(dati, url_fonte, fonte_originale):
             f"{allegati_str}\n"
             f"{hashtag}"
         )
-        testo_wa = quote(f"Salve Enertekno, siamo un Ente locale e vorremmo assistenza tecnica RUP per il bando: {s.get('titolo')}")
+        testo_wa = quote(f"Salve Enertekno, siamo un Ente locale e vorremmo assistenza RUP per: {s.get('titolo')}")
         tastiera = {
             "inline_keyboard": [
                 [{"text": "💬 Assistenza RUP su WhatsApp", "url": f"https://wa.me/{WHATSAPP_NUMERO}?text={testo_wa}"}],
@@ -413,7 +442,7 @@ def inoltra_a_canali(dati, url_fonte, fonte_originale):
 # AVVIO OPERATIVO
 # -------------------------------------------------------------
 def avvia_agente():
-    print("=== AVVIO MONITORAGGIO ENERTEKNO ===")
+    print("=== AVVIO MONITORAGGIO MULTI-CANALE ENERTEKNO ===")
 
     if not GEMINI_API_KEY:
         print("❌ ERRORE: GEMINI_API_KEY assente.")
@@ -426,8 +455,8 @@ def avvia_agente():
 
     conteggio_inviati = 0
     chiamate_ai_effettuate = 0
-    MAX_CHIAMATE_AI = 8  # Fino a 8 verifiche per ciclo
-    TARGET_INVII = 2     # Si conclude appena invia 2 schede qualificate
+    MAX_CHIAMATE_AI = 8  # Fino a 8 verifiche per esecuzione
+    TARGET_INVII = 2     # Stop dopo 2 bandi qualificati inoltrati
 
     for idx, voce in enumerate(voci, start=1):
         if conteggio_inviati >= TARGET_INVII or chiamate_ai_effettuate >= MAX_CHIAMATE_AI:
@@ -453,7 +482,7 @@ def avvia_agente():
 
         if valutazione.get("pertinente") and valutazione.get("schede"):
             destinatari = list(valutazione["schede"].keys())
-            print(f"  -> Inoltro schede con pulsanti per i target: {destinatari}")
+            print(f"  -> Inoltro schede per i target: {destinatari}")
             inoltra_a_canali(valutazione, voce["link"], voce["fonte"])
             conteggio_inviati += 1
         else:
