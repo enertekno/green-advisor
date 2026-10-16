@@ -7,7 +7,8 @@ import requests
 import feedparser
 from bs4 import BeautifulSoup
 from urllib.parse import quote
-import google.generativeai as genai
+from google import genai
+from google.genai import types
 from datetime import datetime, timedelta
 
 # -------------------------------------------------------------
@@ -25,12 +26,8 @@ CANALI = {
 
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
 
-# Modelli stabili con limite più alto (15 RPM anziché 5)
-MODELLI_GEMINI = [
-    "gemini-2.0-flash",
-    "gemini-1.5-flash",
-    "gemini-1.5-flash-8b"
-]
+# Modello aggiornato come richiesto dalle API Google a fine 2026
+MODELLO_GEMINI = "gemini-3.8-flash"
 
 # Pre-filtro per scartare contenuti non pertinenti prima delle chiamate AI
 PAROLE_CHIAVE_ENERGY = [
@@ -194,7 +191,7 @@ def analizza_pagina(url):
         return "", []
 
 # -------------------------------------------------------------
-# VALUTAZIONE AI CON ROTAZIONE AUTOMATICA MODELLI E PAUSA CORRETTA
+# VALUTAZIONE AI (NUOVA LIBRERIA GOOGLE GENAI)
 # -------------------------------------------------------------
 def valuta_documento_con_ai(titolo, fonte, testo, allegati):
     prompt = f"""
@@ -252,44 +249,45 @@ def valuta_documento_con_ai(titolo, fonte, testo, allegati):
     }}
     """
 
-    for nome_modello in MODELLI_GEMINI:
-        try:
-            print(f"    [AI] Chiamata al modello: {nome_modello}...")
-            model = genai.GenerativeModel(nome_modello)
-            res = model.generate_content(prompt)
-            raw_text = res.text.strip()
-            
-            if raw_text.startswith("```json"):
-                raw_text = raw_text[7:]
-            if raw_text.startswith("```"):
-                raw_text = raw_text[3:]
-            if raw_text.endswith("```"):
-                raw_text = raw_text[:-3]
-            
-            time.sleep(6)  # Pausa breve di sicurezza
-            return json.loads(raw_text.strip())
+    client = genai.Client(api_key=GEMINI_API_KEY)
 
-        except Exception as e:
-            err_str = str(e)
-            if "429" in err_str or "quota" in err_str.lower():
-                print(f"    [Quota 429 su {nome_modello}] Cambio automatico al modello successivo...")
-                time.sleep(5)
-                continue
-            else:
-                print(f"    [Errore con {nome_modello}] {e}")
-                time.sleep(3)
-                continue
-
-    # Se tutti i modelli hanno restituito 429, attende 45 secondi prima dell'ultimo tentativo
-    print("    [Pausa Globale 45s] Quota esaurita su tutti i modelli. Attesa sblocco...")
-    time.sleep(45)
     try:
-        model = genai.GenerativeModel("gemini-1.5-flash")
-        res = model.generate_content(prompt)
-        raw_text = res.text.strip().removeprefix("```json").removeprefix("```").removesuffix("```")
-        return json.loads(raw_text.strip())
-    except Exception:
-        return {"pertinente": False}
+        print(f"    [AI] Chiamata al modello: {MODELLO_GEMINI}...")
+        
+        # Nuova sintassi per forzare l'output JSON
+        response = client.models.generate_content(
+            model=MODELLO_GEMINI,
+            contents=prompt,
+            config=types.GenerateContentConfig(
+                response_mime_type="application/json",
+            ),
+        )
+        
+        raw_text = response.text.strip()
+        time.sleep(13)  # Pausa prudenziale anti 429
+        return json.loads(raw_text)
+
+    except Exception as e:
+        err_str = str(e)
+        if "429" in err_str or "quota" in err_str.lower():
+            print(f"    [Quota 429 su {MODELLO_GEMINI}] Attesa sblocco (35s)...")
+            time.sleep(35)
+            # Riprova una singola volta
+            try:
+                 response = client.models.generate_content(
+                    model=MODELLO_GEMINI,
+                    contents=prompt,
+                    config=types.GenerateContentConfig(
+                        response_mime_type="application/json",
+                    ),
+                 )
+                 return json.loads(response.text.strip())
+            except Exception as e2:
+                 print(f"    [Errore Retry AI] {e2}")
+                 return {"pertinente": False}
+        else:
+            print(f"    [Errore AI generico] {e}")
+            return {"pertinente": False}
 
 # -------------------------------------------------------------
 # DISPATCH TELEGRAM PERSONALIZZATO
@@ -408,19 +406,23 @@ def inoltra_a_canali(dati, url_fonte, fonte_originale):
 # -------------------------------------------------------------
 def avvia_agente():
     print("=== AVVIO MONITORAGGIO ENERTEKNO ===")
+    
+    # Cancellazione temporanea storico per test immediato.
+    # DA RIMUOVERE UNA VOLTA TESTATO CON SUCCESSO.
+    if os.path.exists("storico.db"):
+        os.remove("storico.db")
 
     if not GEMINI_API_KEY:
         print("❌ ERRORE: GEMINI_API_KEY assente.")
         return
 
-    genai.configure(api_key=GEMINI_API_KEY)
     init_db()
 
     voci = estrai_novita_fonti()
     print(f"Scansione completata: trovati {len(voci)} elementi complessivi.")
 
     conteggio_inviati = 0
-    LIMITE_INVIO_PER_RUN = 3  # Previene la saturazione delle quote gratuite
+    LIMITE_INVIO_PER_RUN = 3  # Previene la saturazione delle quote
 
     for idx, voce in enumerate(voci, start=1):
         if conteggio_inviati >= LIMITE_INVIO_PER_RUN:
