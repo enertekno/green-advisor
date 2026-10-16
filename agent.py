@@ -8,10 +8,16 @@ import google.generativeai as genai
 from datetime import datetime, timedelta
 
 # -------------------------------------------------------------
-# CREDENZIALI INTEGRATE
+# CONFIGURAZIONE BOT E 4 CANALI TELEGRAM
 # -------------------------------------------------------------
 TELEGRAM_BOT_TOKEN = "8670220988:AAER5AkunwXHyqxZIWEUluxm5iAJgEgClog"
-TELEGRAM_CHAT_ID = "-1003854827824"
+
+CANALI = {
+    "PMI": "-1004401878723",            # Enertekno - Imprese & PMI
+    "INSTALLATORI": "-1004405148343",   # Enertekno - Installatori Tech
+    "PROFESSIONISTI": "-1004334924733", # Enertekno - Professionisti & Consulenti
+    "ENTI": "-1004352243891"            # Enertekno - Enti & PA
+}
 
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
 if GEMINI_API_KEY:
@@ -48,12 +54,10 @@ def registra_elemento(identificativo):
     conn.close()
 
 # -------------------------------------------------------------
-# CALENDARIO GIORNATE GREEN
+# CALENDARIO GIORNATE GREEN (Inviate a tutti i 4 canali)
 # -------------------------------------------------------------
 def controlla_giornate_speciali():
     oggi = datetime.now()
-    
-    # Se oggi è venerdì (weekday = 4), controlliamo i prossimi 3 giorni
     giorni_da_controllare = 3 if oggi.weekday() == 4 else 1
     
     giornate_green = {
@@ -62,7 +66,7 @@ def controlla_giornate_speciali():
         "03-22": "Giornata Mondiale dell'Acqua",
         "04-22": "Giornata della Terra (Earth Day)",
         "06-05": "Giornata Mondiale dell'Ambiente",
-        "07-25": "Earth Overshoot Day GLOBALE (Data da verificare anno per anno)",
+        "07-25": "Earth Overshoot Day GLOBALE (Data indicativa)",
         "09-22": "Giornata Mondiale senza Auto"
     }
 
@@ -77,22 +81,18 @@ def controlla_giornate_speciali():
             messaggio = (
                 f"🌍 *PROMEMORIA GREEN*\n\n"
                 f"{quando} si celebra la *{nome_evento}*!\n\n"
-                f"🌱 Un'ottima occasione per riflettere sull'impatto ambientale delle nostre aziende e accelerare la transizione ecologica."
+                f"🌱 Un'ottima occasione per promuovere la sostenibilità e la transizione ecologica."
             )
-            
-            requests.post(
-                f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage", 
-                json={"chat_id": TELEGRAM_CHAT_ID, "text": messaggio, "parse_mode": "Markdown"}
-            )
-            print(f"Inviato promemoria per: {nome_evento}")
+            for target, chat_id in CANALI.items():
+                invia_telegram(chat_id, messaggio)
+            print(f"Inviato promemoria globale per: {nome_evento}")
 
 # -------------------------------------------------------------
-# MOTORE DI SCRAPING E FEED (Fonti Aggiornate)
+# RACCOLTA FONTI (Feed RSS + Pagine Istituzionali)
 # -------------------------------------------------------------
 def estrai_novita_fonti():
     novita = []
     
-    # --- 1. FONTI RSS ---
     feed_rss = [
         {"url": "https://www.gazzettaufficiale.it/rss/SG", "fonte": "Gazzetta Ufficiale"},
         {"url": "https://www.mimit.gov.it/it/incentivi?format=feed&type=rss", "fonte": "MIMIT - Incentivi"},
@@ -102,7 +102,6 @@ def estrai_novita_fonti():
 
     for feed in feed_rss:
         try:
-            print(f"Lettura RSS: {feed['fonte']}")
             dati_feed = feedparser.parse(feed['url'])
             for voce in dati_feed.entries[:5]: 
                 if hasattr(voce, 'link'):
@@ -112,12 +111,15 @@ def estrai_novita_fonti():
                         "link": voce.link,
                         "fonte": feed['fonte']
                     })
-        except Exception as e:
+        except Exception:
             pass
 
-    # --- 2. FONTI WEB (Ministeri, ENEA e Regioni) ---
     siti_web = [
-        # Nuovi Ministeri e Agenzie
+        # Sezioni operative GSE per Transizione 5.0 e Avvisi tecnici
+        {"url": "https://www.gse.it/media/avvisi", "fonte": "GSE - Avvisi Operativi"},
+        {"url": "https://www.gse.it/servizi-per-te/attuazione-misure-pnrr/transizione-5-0", "fonte": "GSE - Transizione 5.0"},
+        
+        # Ministeri ed Enti Nazionali
         {"url": "https://www.mase.gov.it/bandi", "fonte": "MASE - Bandi"},
         {"url": "https://www.mase.gov.it/notizie", "fonte": "MASE - Notizie e CITE"},
         {"url": "https://www.mit.gov.it/comunicazione/news", "fonte": "MIT - News e Bandi"},
@@ -137,17 +139,14 @@ def estrai_novita_fonti():
 
     for sito in siti_web:
         try:
-            print(f"Scraping Portale: {sito['fonte']}")
             r = requests.get(sito['url'], headers={'User-Agent': 'Mozilla/5.0'}, timeout=15)
             soup = BeautifulSoup(r.text, 'html.parser')
-            
             link_trovati = 0
             for tag_a in soup.find_all('a', href=True):
                 href = tag_a['href']
                 testo_link = tag_a.get_text(strip=True)
                 
-                # Cerca link che contengano parole chiave rilevanti
-                if len(testo_link) > 20 and ('bando' in href.lower() or 'news' in href.lower() or 'opportunita' in href.lower() or 'avviso' in href.lower() or 'contribut' in href.lower() or 'comunicato' in href.lower()):
+                if len(testo_link) > 20 and any(k in href.lower() for k in ['bando', 'news', 'opportunita', 'avviso', 'contribut', 'comunicato', 'transizione']):
                     if href.startswith('/'):
                         from urllib.parse import urljoin
                         href = urljoin(sito['url'], href)
@@ -161,7 +160,7 @@ def estrai_novita_fonti():
                     link_trovati += 1
                     if link_trovati >= 4:
                         break
-        except Exception as e:
+        except Exception:
             pass
 
     return novita
@@ -175,7 +174,7 @@ def analizza_pagina(url):
         for tag_a in soup.find_all('a', href=True):
             href = tag_a['href']
             label = tag_a.get_text(strip=True)
-            if href.lower().endswith('.pdf') or 'allegat' in href.lower() or 'decreto' in href.lower() or 'bando' in href.lower() or 'graduatoria' in href.lower():
+            if href.lower().endswith('.pdf') or any(k in href.lower() for k in ['allegat', 'decreto', 'bando', 'graduatoria', 'istruzioni', 'guida']):
                 if href.startswith('/'):
                     from urllib.parse import urljoin
                     href = urljoin(url, href)
@@ -190,38 +189,39 @@ def analizza_pagina(url):
         return "", []
 
 # -------------------------------------------------------------
-# MOTORE GEMINI
+# VALUTAZIONE E SMISTAMENTO DESTINATARI CON GEMINI
 # -------------------------------------------------------------
 def valuta_documento_con_ai(titolo, fonte, testo, allegati):
     prompt = f"""
-    Sei un analista esperto di incentivi e normative per la transizione ecologica delle PMI.
+    Sei un analista esperto di incentivi, finanza agevolata e normative per la transizione energetica.
     Analizza il documento seguente proveniente da: {fonte}
     Titolo: {titolo}
-    Allegati trovati: {json.dumps(allegati)}
-    Corpo del testo:
+    Allegati: {json.dumps(allegati)}
+    Testo:
     {testo}
 
-    Compito:
-    Valuta se la notizia riguarda strettamente:
-    - Decarbonizzazione ed efficienza energetica
-    - Energie rinnovabili (fotovoltaico, agrivoltaico, CER, biometano, idrogeno)
-    - Mobilità sostenibile, ecodesign, economia circolare
-    - Aggiornamenti normativi, delibere o attività del CITE
-    - Crediti fiscali, fondi europei, bandi ministeriali o regionali su temi green
+    Compiti:
+    1. Valuta se la notizia riguarda strettamente: decarbonizzazione, efficienza energetica, FER (fotovoltaico, CER, biometano, idrogeno), mobilità green, economia circolare, crediti d'imposta (es. Transizione 5.0) o bandi regionali/europei.
+    2. Se pertinente, assegna uno o più target scegliendo tra:
+       - "PMI" (Imprese, investimenti agevolati, crediti d'imposta, contributi a fondo perduto)
+       - "INSTALLATORI" (Regole tecniche, piattaforme GSE operative, guide tecniche, FER, pompe di calore, allacci)
+       - "PROFESSIONISTI" (Ingegneri, progettisti, commercialisti, asseverazioni, decreti attuativi)
+       - "ENTI" (Comuni, province, scuole, PA, rigenerazione territoriale)
 
-    Rispondi ESCLUSIVAMENTE con un oggetto JSON valido.
-    Se la notizia NON è pertinente, restituisci: {{"pertinente": false}}
+    Rispondi ESCLUSIVAMENTE con un JSON valido:
+    Se NON pertinente: {{"pertinente": false}}
 
-    Se è pertinente, restituisci:
+    Se pertinente:
     {{
       "pertinente": true,
+      "destinatari": ["PMI", "INSTALLATORI"],
       "categoria": "AGEVOLAZIONE_ECONOMICA" oppure "NORMATIVA_COMPLIANCE",
       "titolo_esplicativo": "Sintesi chiara in max 10 parole",
-      "ente": "Nome dell'ente erogatore (es. MASE, Commissione Europea, Regione Veneto)",
-      "vantaggio_o_vincolo": "Sintesi del contributo a fondo perduto, fondo stanziato o dell'obbligo",
-      "termini_o_scadenze": "Data di scadenza, pubblicazione o decorrenza",
-      "impatto_operativo_pmi": "Cosa comporta o offre all'azienda",
-      "documenti_utili": [{{"nome": "Nome file", "url": "https://..."}}]
+      "ente": "Nome dell'ente erogatore (es. GSE, MASE, Regione Veneto)",
+      "vantaggio_o_vincolo": "Sintesi agevolazione, aliquota o vincolo normativo",
+      "termini_o_scadenze": "Scadenza o decorrenza",
+      "impatto_operativo_pmi": "Cosa comporta concretamente per chi opera sul campo",
+      "documenti_utili": [{{"nome": "Nome file/guida", "url": "https://..."}}]
     }}
     """
 
@@ -229,13 +229,23 @@ def valuta_documento_con_ai(titolo, fonte, testo, allegati):
         model = genai.GenerativeModel("gemini-1.5-flash", generation_config={"response_mime_type": "application/json"})
         res = model.generate_content(prompt)
         return json.loads(res.text)
-    except Exception as e:
+    except Exception:
         return {"pertinente": False}
 
 # -------------------------------------------------------------
-# NOTIFICA TELEGRAM
+# NOTIFICA TELEGRAM MIRATA
 # -------------------------------------------------------------
-def inoltra_a_telegram(dati, url_fonte, fonte_originale):
+def invia_telegram(chat_id, testo):
+    url_api = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage"
+    payload = {
+        "chat_id": chat_id,
+        "text": testo,
+        "parse_mode": "Markdown",
+        "disable_web_page_preview": True
+    }
+    requests.post(url_api, json=payload)
+
+def inoltra_a_canali(dati, url_fonte, fonte_originale):
     icona = "💶 BANDO / INCENTIVO" if dati.get("categoria") == "AGEVOLAZIONE_ECONOMICA" else "⚖️ AGGIORNAMENTO NORMATIVO"
     
     messaggio = (
@@ -244,7 +254,7 @@ def inoltra_a_telegram(dati, url_fonte, fonte_originale):
         f"🏛 *Ente/Fonte:* {dati.get('ente')} ({fonte_originale})\n"
         f"💰/⚠️ *Dettaglio:* {dati.get('vantaggio_o_vincolo', 'N/D')}\n"
         f"⏳ *Tempistiche:* {dati.get('termini_o_scadenze', 'N/D')}\n\n"
-        f"🎯 *Impatto per le PMI:*\n{dati.get('impatto_operativo_pmi')}\n\n"
+        f"🎯 *Impatto pratico:*\n{dati.get('impatto_operativo_pmi')}\n\n"
         f"🔗 [Link Ufficiale]({url_fonte})\n"
     )
 
@@ -254,23 +264,22 @@ def inoltra_a_telegram(dati, url_fonte, fonte_originale):
         for doc in allegati:
             messaggio += f"• [{doc.get('nome', 'Scarica')}]({doc.get('url')})\n"
 
-    requests.post(f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage", json={"chat_id": TELEGRAM_CHAT_ID, "text": messaggio, "parse_mode": "Markdown", "disable_web_page_preview": True})
+    destinatari = dati.get("destinatari", ["PMI"])
+    for target in destinatari:
+        chat_id = CANALI.get(target)
+        if chat_id:
+            invia_telegram(chat_id, messaggio)
+            print(f"Messaggio inoltrato al canale: {target}")
 
 # -------------------------------------------------------------
-# AVVIO
+# CICLO OPERATIVO PRINCIPALE
 # -------------------------------------------------------------
 def avvia_agente():
     init_db()
-    
-    # Test forzato disabilitato per non creare spam giornaliero
-    # requests.post(f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage", json={"chat_id": TELEGRAM_CHAT_ID, "text": "✅ *AGGIORNAMENTO AGENTE...*", "parse_mode": "Markdown"})
-    
-    # 1. Controlla le giornate a tema
     controlla_giornate_speciali()
     
-    # 2. Avvia la ricerca
     voci = estrai_novita_fonti()
-    print(f"Trovati {len(voci)} elementi complessivi da analizzare.")
+    print(f"Trovati {len(voci)} elementi complessivi da esaminare.")
 
     for voce in voci:
         id_elemento = voce["id"]
@@ -285,8 +294,8 @@ def avvia_agente():
         valutazione = valuta_documento_con_ai(voce["titolo"], voce["fonte"], testo, allegati)
 
         if valutazione.get("pertinente"):
-            print(">>> NOVITÀ GREEN TROVATA! Invio Telegram in corso...")
-            inoltra_a_telegram(valutazione, voce["link"], voce["fonte"])
+            print(f">>> NOVITÀ PERTINENTE: {valutazione.get('titolo_esplicativo')} -> Destinatari: {valutazione.get('destinatari')}")
+            inoltra_a_canali(valutazione, voce["link"], voce["fonte"])
         
         registra_elemento(id_elemento)
 
