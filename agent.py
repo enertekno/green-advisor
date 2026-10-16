@@ -1,5 +1,6 @@
 import os
 import re
+import time
 import json
 import sqlite3
 import requests
@@ -23,8 +24,17 @@ CANALI = {
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
 NOME_MODELLO_ATTIVO = None
 
+# Parole chiave per il pre-filtro locale (risparmia chiamate API inutili)
+PAROLE_CHIAVE_ENERGY = [
+    "energi", "transizione", "fotovolt", "rinnovab", "gse", "mase", "mimit",
+    "biometan", "idrogen", "efficienza", "pompa di calore", "pannell",
+    "bando", "incentiv", "fondo perduto", "credito d'imposta", "pnrr",
+    "comunità energet", "cer", "5.0", "decarbonizz", "clima", "sostenibil",
+    "emissioni", "batterie", "accumulo", "allacci", "inverter", "diagnosi energetica"
+]
+
 # -------------------------------------------------------------
-# GESTIONE ARCHIVIO STORICO (SQLite)
+# ARCHIVIO STORICO (SQLite)
 # -------------------------------------------------------------
 def init_db():
     conn = sqlite3.connect("storico.db")
@@ -59,8 +69,6 @@ def registra_elemento(identificativo):
 def invia_telegram(chat_id, testo):
     token = str(TELEGRAM_BOT_TOKEN).strip()
     url_api = f"https://api.telegram.org/bot{token}/sendMessage"
-    
-    # Rimuove eventuali caratteri Markdown accidentali nell'URL
     url_api = re.sub(r'\[.*?\]\((.*?)\)', r'\1', url_api).replace("[", "").replace("]", "")
 
     payload = {
@@ -74,14 +82,14 @@ def invia_telegram(chat_id, testo):
         if r.status_code != 200:
             payload.pop("parse_mode", None)
             r2 = requests.post(url_api, json=payload, timeout=15)
-            print(f"  [Telegram] Inviato in testo semplice a {chat_id} (Status: {r2.status_code})")
+            print(f"  [Telegram] Inviato in formato testo su {chat_id} (Status: {r2.status_code})")
         else:
-            print(f"  [Telegram OK] Consegnato a {chat_id}")
+            print(f"  [Telegram OK] Consegnato con successo a {chat_id}")
     except Exception as e:
-        print(f"  [Telegram ERRORE] Impossibile inviare a {chat_id}: {e}")
+        print(f"  [Telegram ERRORE] {e}")
 
 # -------------------------------------------------------------
-# SELEZIONE AUTOMATICA MODELLO GEMINI
+# SELEZIONE DINAMICA MODELLO GEMINI
 # -------------------------------------------------------------
 def ottieni_modello_funzionante():
     global NOME_MODELLO_ATTIVO
@@ -89,13 +97,10 @@ def ottieni_modello_funzionante():
         return NOME_MODELLO_ATTIVO
 
     preferiti = [
-        "gemini-2.5-flash",
         "gemini-2.0-flash",
-        "gemini-2.0-flash-exp",
-        "gemini-1.5-flash-latest",
+        "gemini-2.5-flash",
         "gemini-1.5-flash",
-        "gemini-1.5-pro",
-        "gemini-pro"
+        "gemini-1.5-pro"
     ]
 
     try:
@@ -105,8 +110,6 @@ def ottieni_modello_funzionante():
             for m in modelli_raw
             if "generateContent" in getattr(m, "supported_generation_methods", [])
         ]
-        print(f"Modelli abilitati sulla tua chiave API: {disponibili}")
-
         for p in preferiti:
             if p in disponibili:
                 NOME_MODELLO_ATTIVO = p
@@ -115,50 +118,22 @@ def ottieni_modello_funzionante():
 
         if disponibili:
             NOME_MODELLO_ATTIVO = disponibili[0]
-            print(f"Modello fallback selezionato: {NOME_MODELLO_ATTIVO}")
             return NOME_MODELLO_ATTIVO
-    except Exception as e:
-        print(f"Controllo modelli fallito ({e}), fallback a gemini-2.0-flash")
+    except Exception:
+        pass
 
     NOME_MODELLO_ATTIVO = "gemini-2.0-flash"
     return NOME_MODELLO_ATTIVO
 
 # -------------------------------------------------------------
-# CALENDARIO GIORNATE GREEN
+# PRE-FILTRO LOCALE GRATUITO
 # -------------------------------------------------------------
-def controlla_giornate_speciali():
-    oggi = datetime.now()
-    giorni_da_controllare = 3 if oggi.weekday() == 4 else 1
-    
-    giornate_green = {
-        "02-16": "Giornata Nazionale del Risparmio Energetico (M'illumino di Meno)",
-        "03-18": "Giornata Mondiale del Riciclo",
-        "03-22": "Giornata Mondiale dell'Acqua",
-        "04-22": "Giornata della Terra (Earth Day)",
-        "06-05": "Giornata Mondiale dell'Ambiente",
-        "07-25": "Earth Overshoot Day GLOBALE (Data indicativa)",
-        "09-22": "Giornata Mondiale senza Auto"
-    }
-
-    for i in range(1, giorni_da_controllare + 1):
-        giorno_target = oggi + timedelta(days=i)
-        chiave_data = giorno_target.strftime("%m-%d")
-        
-        if chiave_data in giornate_green:
-            nome_evento = giornate_green[chiave_data]
-            quando = "Domani" if i == 1 else ("Dopodomani" if i == 2 else "Lunedì")
-
-            messaggio = (
-                f"🌍 *PROMEMORIA GREEN*\n\n"
-                f"{quando} si celebra la *{nome_evento}*!\n\n"
-                f"🌱 Un'occasione per promuovere la sostenibilità e la transizione ecologica."
-            )
-            for chat_id in CANALI.values():
-                invia_telegram(chat_id, messaggio)
-            print(f"Inviato promemoria per: {nome_evento}")
+def ha_attinenza_energetica(titolo, testo):
+    contenuto = (titolo + " " + testo).lower()
+    return any(parola in contenuto for parola in PAROLE_CHIAVE_ENERGY)
 
 # -------------------------------------------------------------
-# RACCOLTA FONTI (RSS + Scraping Pagine Operative)
+# RACCOLTA FONTI
 # -------------------------------------------------------------
 def estrai_novita_fonti():
     novita = []
@@ -185,15 +160,10 @@ def estrai_novita_fonti():
             pass
 
     siti_web = [
-        # Sezioni operative GSE
         {"url": "https://www.gse.it/media/avvisi", "fonte": "GSE - Avvisi Operativi"},
         {"url": "https://www.gse.it/servizi-per-te/attuazione-misure-pnrr/transizione-5-0", "fonte": "GSE - Transizione 5.0"},
-        
-        # Ministeri
         {"url": "https://www.mase.gov.it/bandi", "fonte": "MASE - Bandi"},
         {"url": "https://www.mit.gov.it/comunicazione/news", "fonte": "MIT - News"},
-        
-        # Regioni
         {"url": "https://bandi.regione.veneto.it/", "fonte": "Regione Veneto - Bandi"},
         {"url": "https://bandi.regione.lombardia.it/servizi/servizio/catalogo", "fonte": "Regione Lombardia - Bandi"},
         {"url": "https://bandi.regione.piemonte.it/contributi-finanziamenti", "fonte": "Regione Piemonte - Bandi"},
@@ -250,7 +220,7 @@ def analizza_pagina(url):
         return "", []
 
 # -------------------------------------------------------------
-# ANALISI VERTICALE TARGET-BASED CON GEMINI
+# VALUTAZIONE AI CON GESTIONE RATE LIMIT (429)
 # -------------------------------------------------------------
 def valuta_documento_con_ai(titolo, fonte, testo, allegati):
     prompt = f"""
@@ -262,27 +232,27 @@ def valuta_documento_con_ai(titolo, fonte, testo, allegati):
     {testo}
 
     Istruzioni:
-    Valuta se riguarda transizione energetica, rinnovabili (FER), efficienza energetica, crediti d'imposta (Transizione 5.0), bandi o normative ambientali.
+    Valuta se riguarda: efficienza energetica, FER, Transizione 5.0, crediti d'imposta, CER o bandi per sostenibilità.
     Se NON pertinente, rispondi: {{"pertinente": false}}
 
-    Se PERTINENTE, rispondi con un JSON valido strutturato così:
+    Se PERTINENTE, compila solo i target realmente interessati (tra PMI, INSTALLATORI, PROFESSIONISTI, ENTI) in questo JSON:
     {{
       "pertinente": true,
       "rating": 4,
       "schede": {{
         "PMI": {{
           "titolo": "Sintesi chiara",
-          "ente": "Ente erogatore",
+          "ente": "Ente",
           "agevolazione_liquidita": "Entità contributo/credito",
           "requisiti_accesso": "Soggetti ammessi",
-          "scadenza": "Termini e scadenze",
+          "scadenza": "Scadenza",
           "azione_immediata": "Azione consigliata"
         }},
         "INSTALLATORI": {{
           "titolo": "Titolo operativo",
           "ente": "Ente",
           "tecnologie_impianti": "Tecnologie ammesse",
-          "stato_piattaforma": "Apertura sportello o iter",
+          "stato_piattaforma": "Iter/Portale",
           "leva_commerciale": "Argomento di vendita",
           "scadenza": "Scadenza"
         }},
@@ -290,7 +260,7 @@ def valuta_documento_con_ai(titolo, fonte, testo, allegati):
           "titolo": "Titolo normativo",
           "ente": "Autorità",
           "norma_riferimento": "Articolo/Decreto",
-          "asseverazioni_dnsh": "Parametri e asseverazioni",
+          "asseverazioni_dnsh": "Parametri e perizie",
           "cumulabilita": "Cumulabilità",
           "scadenza": "Termini"
         }},
@@ -298,34 +268,43 @@ def valuta_documento_con_ai(titolo, fonte, testo, allegati):
           "titolo": "Titolo per la PA",
           "ente": "Ente",
           "dotazione_copertura": "Fondo stanziato",
-          "spese_ammissibili": "Interventi finanziati",
+          "spese_ammissibili": "Interventi ammessi",
           "ruolo_rup": "Indicazioni per il RUP",
           "scadenza": "Scadenza"
         }}
       }},
       "documenti_utili": [{{"nome": "Nome file", "url": "https://..."}}]
     }}
-    (Compila all'interno di 'schede' solo i target effettivamente interessati).
     """
 
-    try:
-        modello_nome = ottieni_modello_funzionante()
-        model = genai.GenerativeModel(modello_nome)
-        res = model.generate_content(prompt)
-        raw_text = res.text.strip()
-        
-        # Pulizia da blocchi di formattazione markdown
-        if raw_text.startswith("```json"):
-            raw_text = raw_text[7:]
-        if raw_text.startswith("```"):
-            raw_text = raw_text[3:]
-        if raw_text.endswith("```"):
-            raw_text = raw_text[:-3]
-        
-        return json.loads(raw_text.strip())
-    except Exception as e:
-        print(f"    [Errore elaborazione Gemini] {e}")
-        return {"pertinente": False}
+    for tentativo in range(3):
+        try:
+            modello_nome = ottieni_modello_funzionante()
+            model = genai.GenerativeModel(modello_nome)
+            res = model.generate_content(prompt)
+            raw_text = res.text.strip()
+            
+            if raw_text.startswith("```json"):
+                raw_text = raw_text[7:]
+            if raw_text.startswith("```"):
+                raw_text = raw_text[3:]
+            if raw_text.endswith("```"):
+                raw_text = raw_text[:-3]
+            
+            # Pausa prudenziale di 13 secondi per rispettare il limite Free di 5 req/min
+            time.sleep(13)
+            return json.loads(raw_text.strip())
+
+        except Exception as e:
+            err_str = str(e)
+            if "429" in err_str or "quota" in err_str.lower():
+                print(f"    [Attesa Quota 429] Limite raggiunto. Pausa di 35s prima di riprovare (Tentativo {tentativo+1}/3)...")
+                time.sleep(35)
+            else:
+                print(f"    [Errore Gemini] {e}")
+                break
+
+    return {"pertinente": False}
 
 # -------------------------------------------------------------
 # DISPATCH TELEGRAM PERSONALIZZATO
@@ -417,24 +396,20 @@ def inoltra_a_canali(dati, url_fonte, fonte_originale):
         invia_telegram(CANALI["ENTI"], msg)
 
 # -------------------------------------------------------------
-# AVVIO OPERATIVO (PRODUZIONE)
+# AVVIO OPERATIVO
 # -------------------------------------------------------------
 def avvia_agente():
     print("=== AVVIO MONITORAGGIO ENERTEKNO ===")
-
-    # AGGIUNGI QUESTE DUE RIGHE PER SVUOTARE LA MEMORIA:
+    
     if os.path.exists("storico.db"):
         os.remove("storico.db")
-    
+
     if not GEMINI_API_KEY:
-        print("❌ ERRORE: GEMINI_API_KEY non configurata.")
+        print("❌ ERRORE: GEMINI_API_KEY assente.")
         return
 
     genai.configure(api_key=GEMINI_API_KEY)
     init_db()
-
-    # Controllo ricorrenze ambientali
-    controlla_giornate_speciali()
 
     voci = estrai_novita_fonti()
     print(f"Scansione completata: trovati {len(voci)} elementi complessivi.")
@@ -443,7 +418,6 @@ def avvia_agente():
     for idx, voce in enumerate(voci, start=1):
         id_elemento = voce["id"]
         
-        # Filtro storico: salta gli articoli già notificati
         if elemento_gia_notificato(id_elemento):
             continue
 
@@ -451,15 +425,22 @@ def avvia_agente():
         testo, allegati = analizza_pagina(voce["link"])
         
         if len(testo) < 80:
-            print("  -> Testo non sufficiente, registrato e saltato.")
+            print("  -> Testo non sufficiente, saltato.")
             registra_elemento(id_elemento)
             continue
 
+        # Pre-filtro locale: se non parla di energia/incentivi, scarta subito senza consumare quota
+        if not ha_attinenza_energetica(voce["titolo"], testo):
+            print("  -> Escluso dal pre-filtro locale (non attinente a energia/PMI).")
+            registra_elemento(id_elemento)
+            continue
+
+        print("  -> ✅ Notizia attinente: invio a Gemini per analisi verticale...")
         valutazione = valuta_documento_con_ai(voce["titolo"], voce["fonte"], testo, allegati)
 
         if valutazione.get("pertinente") and valutazione.get("schede"):
             destinatari = list(valutazione["schede"].keys())
-            print(f"  -> Inoltro schede per i target: {destinatari}")
+            print(f"  -> Inoltro completato per i target: {destinatari}")
             inoltra_a_canali(valutazione, voce["link"], voce["fonte"])
             conteggio_inviati += 1
         
