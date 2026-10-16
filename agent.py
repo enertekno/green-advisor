@@ -364,6 +364,9 @@ def inoltra_a_canali(dati, url_fonte, fonte_originale):
 # CICLO OPERATIVO PRINCIPALE
 # -------------------------------------------------------------
 def avvia_agente():
+    # Svuota il database per inviare subito tutte le news attuali ai 4 canali
+    if os.path.exists("storico.db"):
+        os.remove("storico.db")
     init_db()
     controlla_giornate_speciali()
     
