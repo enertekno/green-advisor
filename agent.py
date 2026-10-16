@@ -6,13 +6,15 @@ import sqlite3
 import requests
 import feedparser
 from bs4 import BeautifulSoup
+from urllib.parse import quote
 import google.generativeai as genai
 from datetime import datetime, timedelta
 
 # -------------------------------------------------------------
-# CONFIGURAZIONE BOT E 4 CANALI TELEGRAM
+# CONFIGURAZIONE BOT, CANALI E WHATSAPP
 # -------------------------------------------------------------
 TELEGRAM_BOT_TOKEN = "8670220988:AAER5AkunwXHyqxZIWEUluxm5iAJgEgClog"
+WHATSAPP_NUMERO = "393517591236"  # Numero senza '+' per il link diretto wa.me
 
 CANALI = {
     "PMI": "-1004401878723",            # Enertekno - Imprese & PMI
@@ -24,7 +26,7 @@ CANALI = {
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
 NOME_MODELLO_ATTIVO = None
 
-# Parole chiave per il pre-filtro locale (risparmia chiamate API inutili)
+# Parole chiave per il pre-filtro locale (risparmia chiamate API e quota Free)
 PAROLE_CHIAVE_ENERGY = [
     "energi", "transizione", "fotovolt", "rinnovab", "gse", "mase", "mimit",
     "biometan", "idrogen", "efficienza", "pompa di calore", "pannell",
@@ -64,9 +66,9 @@ def registra_elemento(identificativo):
     conn.close()
 
 # -------------------------------------------------------------
-# TRASMISSIONE TELEGRAM PROTETTA
+# TRASMISSIONE TELEGRAM CON PULSANTI INTERATTIVI
 # -------------------------------------------------------------
-def invia_telegram(chat_id, testo):
+def invia_telegram(chat_id, testo, reply_markup=None):
     token = str(TELEGRAM_BOT_TOKEN).strip()
     url_api = f"https://api.telegram.org/bot{token}/sendMessage"
     url_api = re.sub(r'\[.*?\]\((.*?)\)', r'\1', url_api).replace("[", "").replace("]", "")
@@ -77,14 +79,17 @@ def invia_telegram(chat_id, testo):
         "parse_mode": "Markdown",
         "disable_web_page_preview": True
     }
+    if reply_markup:
+        payload["reply_markup"] = reply_markup
+
     try:
         r = requests.post(url_api, json=payload, timeout=15)
         if r.status_code != 200:
             payload.pop("parse_mode", None)
             r2 = requests.post(url_api, json=payload, timeout=15)
-            print(f"  [Telegram] Inviato in formato testo su {chat_id} (Status: {r2.status_code})")
+            print(f"  [Telegram] Fallback a testo su {chat_id} (Status: {r2.status_code})")
         else:
-            print(f"  [Telegram OK] Consegnato con successo a {chat_id}")
+            print(f"  [Telegram OK] Consegnato a {chat_id}")
     except Exception as e:
         print(f"  [Telegram ERRORE] {e}")
 
@@ -126,7 +131,7 @@ def ottieni_modello_funzionante():
     return NOME_MODELLO_ATTIVO
 
 # -------------------------------------------------------------
-# PRE-FILTRO LOCALE GRATUITO
+# PRE-FILTRO LOCALE
 # -------------------------------------------------------------
 def ha_attinenza_energetica(titolo, testo):
     contenuto = (titolo + " " + testo).lower()
@@ -220,7 +225,7 @@ def analizza_pagina(url):
         return "", []
 
 # -------------------------------------------------------------
-# VALUTAZIONE AI CON GESTIONE RATE LIMIT (429)
+# VALUTAZIONE AI CON GENERAZIONE HASHTAG E PAUSA ANTI-429
 # -------------------------------------------------------------
 def valuta_documento_con_ai(titolo, fonte, testo, allegati):
     prompt = f"""
@@ -232,13 +237,14 @@ def valuta_documento_con_ai(titolo, fonte, testo, allegati):
     {testo}
 
     Istruzioni:
-    Valuta se riguarda: efficienza energetica, FER, Transizione 5.0, crediti d'imposta, CER o bandi per sostenibilità.
+    Valuta se riguarda: efficienza energetica, FER, Transizione 5.0, crediti d'imposta, CER o bandi ambientali.
     Se NON pertinente, rispondi: {{"pertinente": false}}
 
-    Se PERTINENTE, compila solo i target realmente interessati (tra PMI, INSTALLATORI, PROFESSIONISTI, ENTI) in questo JSON:
+    Se PERTINENTE, compila solo i target realmente interessati (tra PMI, INSTALLATORI, PROFESSIONISTI, ENTI) e aggiungi 3 hashtag pertinenti (es: "#Transizione50 #Fotovoltaico #FondoPerduto"):
     {{
       "pertinente": true,
       "rating": 4,
+      "hashtag": "#Transizione50 #Fotovoltaico #FondoPerduto",
       "schede": {{
         "PMI": {{
           "titolo": "Sintesi chiara",
@@ -291,14 +297,14 @@ def valuta_documento_con_ai(titolo, fonte, testo, allegati):
             if raw_text.endswith("```"):
                 raw_text = raw_text[:-3]
             
-            # Pausa prudenziale di 13 secondi per rispettare il limite Free di 5 req/min
+            # Pausa prudenziale di 13s per rispettare i limiti Free di 5 req/min
             time.sleep(13)
             return json.loads(raw_text.strip())
 
         except Exception as e:
             err_str = str(e)
             if "429" in err_str or "quota" in err_str.lower():
-                print(f"    [Attesa Quota 429] Limite raggiunto. Pausa di 35s prima di riprovare (Tentativo {tentativo+1}/3)...")
+                print(f"    [Attesa Quota 429] Pausa 35s prima di riprovare ({tentativo+1}/3)...")
                 time.sleep(35)
             else:
                 print(f"    [Errore Gemini] {e}")
@@ -307,17 +313,18 @@ def valuta_documento_con_ai(titolo, fonte, testo, allegati):
     return {"pertinente": False}
 
 # -------------------------------------------------------------
-# DISPATCH TELEGRAM PERSONALIZZATO
+# DISPATCH TELEGRAM CON PULSANTI WHATSAPP & WEB
 # -------------------------------------------------------------
 def inoltra_a_canali(dati, url_fonte, fonte_originale):
     schede = dati.get("schede", {})
     rating = dati.get("rating", 3)
     stelle = "⭐" * max(1, min(5, int(rating)))
+    hashtag = dati.get("hashtag", "#TransizioneEcologica #Enertekno")
     allegati = dati.get("documenti_utili", [])
 
     allegati_str = ""
     if allegati:
-        allegati_str = "\n📎 *Documenti & Linee Guida:*\n" + "".join(
+        allegati_str = "\n📎 *Documenti allegati:*\n" + "".join(
             f"• [{doc.get('nome', 'Scarica')}]({doc.get('url')})\n" for doc in allegati
         )
 
@@ -328,17 +335,22 @@ def inoltra_a_canali(dati, url_fonte, fonte_originale):
             f"💼 *OPPORTUNITÀ INCENTIVI PER PMI*\n"
             f"Valutazione Enertekno: {stelle}\n\n"
             f"📌 *{s.get('titolo')}*\n"
-            f"🏛 *Ente erogatore:* {s.get('ente')} ({fonte_originale})\n"
+            f"🏛 *Ente:* {s.get('ente')} ({fonte_originale})\n"
             f"💰 *Agevolazione:* {s.get('agevolazione_liquidita')}\n"
             f"🏢 *Chi può accedere:* {s.get('requisiti_accesso')}\n"
             f"⏳ *Tempistiche:* {s.get('scadenza')}\n\n"
-            f"🎯 *Cosa fare subito:*\n{s.get('azione_immediata')}\n\n"
-            f"🔗 [Accedi alla fonte ufficiale]({url_fonte})\n"
+            f"🎯 *Cosa fare subito:*\n{s.get('azione_immediata')}\n"
             f"{allegati_str}\n"
-            f"💡 *Vuoi verificare l'accesso per la tua azienda?*\n"
-            f"Contatta il team Enertekno per uno screening preliminare gratuito."
+            f"{hashtag}"
         )
-        invia_telegram(CANALI["PMI"], msg)
+        testo_wa = quote(f"Salve Enertekno, vorrei richiedere un pre-screening per la mia azienda sul bando: {s.get('titolo')}")
+        tastiera = {
+            "inline_keyboard": [
+                [{"text": "💬 Richiedi Pre-screening su WhatsApp", "url": f"[https://wa.me/](https://wa.me/){WHATSAPP_NUMERO}?text={testo_wa}"}],
+                [{"text": "📄 Scheda Ufficiale & Fonte", "url": url_fonte}]
+            ]
+        }
+        invia_telegram(CANALI["PMI"], msg, reply_markup=tastiera)
 
     # 2. CANALE INSTALLATORI
     if "INSTALLATORI" in schede and CANALI.get("INSTALLATORI"):
@@ -349,15 +361,20 @@ def inoltra_a_canali(dati, url_fonte, fonte_originale):
             f"📌 *{s.get('titolo')}*\n"
             f"🏛 *Ente:* {s.get('ente')} ({fonte_originale})\n"
             f"⚙️ *Tecnologie ammesse:* {s.get('tecnologie_impianti')}\n"
-            f"🖥 *Stato Portale / Invio:* {s.get('stato_piattaforma')}\n"
+            f"🖥 *Stato Portale:* {s.get('stato_piattaforma')}\n"
             f"⏳ *Scadenza:* {s.get('scadenza')}\n\n"
-            f"💼 *Leva commerciale per i clienti:*\n{s.get('leva_commerciale')}\n\n"
-            f"🔗 [Documentazione tecnica ufficiale]({url_fonte})\n"
+            f"💼 *Leva per chiudere contratti:*\n{s.get('leva_commerciale')}\n"
             f"{allegati_str}\n"
-            f"🤝 *Hai preventivi o pratiche aperte sul portale GSE?*\n"
-            f"Enertekno supporta gli installatori partner nella gestione tecnica e documentale."
+            f"{hashtag}"
         )
-        invia_telegram(CANALI["INSTALLATORI"], msg)
+        testo_wa = quote(f"Salve Enertekno, ho pratiche/clienti interessati a: {s.get('titolo')}. Vorrei supporto tecnico.")
+        tastiera = {
+            "inline_keyboard": [
+                [{"text": "💬 Supporto Pratiche su WhatsApp", "url": f"[https://wa.me/](https://wa.me/){WHATSAPP_NUMERO}?text={testo_wa}"}],
+                [{"text": "📄 Scheda Tecnica Ufficiale", "url": url_fonte}]
+            ]
+        }
+        invia_telegram(CANALI["INSTALLATORI"], msg, reply_markup=tastiera)
 
     # 3. CANALE PROFESSIONISTI
     if "PROFESSIONISTI" in schede and CANALI.get("PROFESSIONISTI"):
@@ -366,34 +383,46 @@ def inoltra_a_canali(dati, url_fonte, fonte_originale):
             f"📐 *ANALISI NORMATIVA & ASSEVERAZIONI*\n"
             f"Rilevanza tecnica: {stelle}\n\n"
             f"📌 *{s.get('titolo')}*\n"
-            f"🏛 *Autorità emanante:* {s.get('ente')} ({fonte_originale})\n"
+            f"🏛 *Autorità:* {s.get('ente')} ({fonte_originale})\n"
             f"⚖️ *Quadro normativo:* {s.get('norma_riferimento')}\n"
             f"📑 *Parametri tecnici & DNSH:* {s.get('asseverazioni_dnsh')}\n"
             f"🔄 *Cumulabilità:* {s.get('cumulabilita')}\n"
-            f"⏳ *Decorrenza / Termini:* {s.get('scadenza')}\n\n"
-            f"🔗 [Testo Ufficiale / Circolare]({url_fonte})\n"
+            f"⏳ *Termini:* {s.get('scadenza')}\n"
             f"{allegati_str}\n"
-            f"🤝 *Collabora con Enertekno:* affianchiamo professionisti e studi tecnici con diagnosi energetiche strumentali ex-ante/ex-post."
+            f"{hashtag}"
         )
-        invia_telegram(CANALI["PROFESSIONISTI"], msg)
+        testo_wa = quote(f"Salve Enertekno, vorrei approfondire la conformità e diagnosi energetica per: {s.get('titolo')}")
+        tastiera = {
+            "inline_keyboard": [
+                [{"text": "💬 Collabora con Enertekno su WhatsApp", "url": f"[https://wa.me/](https://wa.me/){WHATSAPP_NUMERO}?text={testo_wa}"}],
+                [{"text": "📄 Testo Normativo Ufficiale", "url": url_fonte}]
+            ]
+        }
+        invia_telegram(CANALI["PROFESSIONISTI"], msg, reply_markup=tastiera)
 
     # 4. CANALE ENTI
     if "ENTI" in schede and CANALI.get("ENTI"):
         s = schede["ENTI"]
         msg = (
             f"🏛 *FONDI & TRANSIZIONE PER LA PA*\n"
-            f"Indice di priorità: {stelle}\n\n"
+            f"Indice priorità: {stelle}\n\n"
             f"📌 *{s.get('titolo')}*\n"
             f"🏛 *Istituzione:* {s.get('ente')} ({fonte_originale})\n"
             f"💶 *Copertura finanziaria:* {s.get('dotazione_copertura')}\n"
             f"📋 *Interventi ammissibili:* {s.get('spese_ammissibili')}\n"
-            f"⏱ *Indicazioni operative per il RUP:*\n{s.get('ruolo_rup')}\n"
-            f"⏳ *Scadenza candidature:* {s.get('scadenza')}\n\n"
-            f"🔗 [Bando e modulistica]({url_fonte})\n"
+            f"⏱ *Indicazioni operative RUP:*\n{s.get('ruolo_rup')}\n"
+            f"⏳ *Scadenza candidature:* {s.get('scadenza')}\n"
             f"{allegati_str}\n"
-            f"🏛 *Supporto specialistico al RUP:* Enertekno affianca la PA dalla diagnosi preliminare alla progettazione esecutiva."
+            f"{hashtag}"
         )
-        invia_telegram(CANALI["ENTI"], msg)
+        testo_wa = quote(f"Salve Enertekno, siamo un Ente locale e vorremmo assistenza tecnica RUP per il bando: {s.get('titolo')}")
+        tastiera = {
+            "inline_keyboard": [
+                [{"text": "💬 Assistenza RUP su WhatsApp", "url": f"[https://wa.me/](https://wa.me/){WHATSAPP_NUMERO}?text={testo_wa}"}],
+                [{"text": "📄 Bando e Modulistica", "url": url_fonte}]
+            ]
+        }
+        invia_telegram(CANALI["ENTI"], msg, reply_markup=tastiera)
 
 # -------------------------------------------------------------
 # AVVIO OPERATIVO
@@ -401,6 +430,7 @@ def inoltra_a_canali(dati, url_fonte, fonte_originale):
 def avvia_agente():
     print("=== AVVIO MONITORAGGIO ENERTEKNO ===")
     
+    # Reset della memoria per mostrare subito le nuove schede con pulsanti
     if os.path.exists("storico.db"):
         os.remove("storico.db")
 
@@ -429,18 +459,18 @@ def avvia_agente():
             registra_elemento(id_elemento)
             continue
 
-        # Pre-filtro locale: se non parla di energia/incentivi, scarta subito senza consumare quota
+        # Pre-filtro a costo zero
         if not ha_attinenza_energetica(voce["titolo"], testo):
-            print("  -> Escluso dal pre-filtro locale (non attinente a energia/PMI).")
+            print("  -> Escluso dal pre-filtro (non attinente a energia/PMI).")
             registra_elemento(id_elemento)
             continue
 
-        print("  -> ✅ Notizia attinente: invio a Gemini per analisi verticale...")
+        print("  -> ✅ Notizia attinente: analisi verticale con Gemini...")
         valutazione = valuta_documento_con_ai(voce["titolo"], voce["fonte"], testo, allegati)
 
         if valutazione.get("pertinente") and valutazione.get("schede"):
             destinatari = list(valutazione["schede"].keys())
-            print(f"  -> Inoltro completato per i target: {destinatari}")
+            print(f"  -> Inoltro con pulsanti per i target: {destinatari}")
             inoltra_a_canali(valutazione, voce["link"], voce["fonte"])
             conteggio_inviati += 1
         
