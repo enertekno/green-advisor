@@ -475,15 +475,7 @@ def avvia_agente():
         return
 
     init_db()
-
-    init_db()
     
-    # RIGA TEMPORANEA PER TEST: svuota lo storico per consentire l'invio immediato
-    conn = sqlite3.connect("storico.db")
-    conn.cursor().execute("DELETE FROM elementi_notificati")
-    conn.commit()
-    conn.close()
-
     voci = estrai_novita_fonti()
     print(f"Scansione completata: trovati {len(voci)} elementi complessivi.")
 
