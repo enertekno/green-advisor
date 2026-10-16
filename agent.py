@@ -14,7 +14,7 @@ from datetime import datetime, timedelta
 # CONFIGURAZIONE BOT, CANALI E WHATSAPP
 # -------------------------------------------------------------
 TELEGRAM_BOT_TOKEN = "8670220988:AAER5AkunwXHyqxZIWEUluxm5iAJgEgClog"
-WHATSAPP_NUMERO = "393517591236"  # Numero senza '+' per il link diretto wa.me
+WHATSAPP_NUMERO = "393517591236"
 
 CANALI = {
     "PMI": "-1004401878723",            # Enertekno - Imprese & PMI
@@ -24,9 +24,15 @@ CANALI = {
 }
 
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
-NOME_MODELLO_ATTIVO = None
 
-# Parole chiave per il pre-filtro locale (risparmia chiamate API e quota Free)
+# Modelli stabili con limite più alto (15 RPM anziché 5)
+MODELLI_GEMINI = [
+    "gemini-2.0-flash",
+    "gemini-1.5-flash",
+    "gemini-1.5-flash-8b"
+]
+
+# Pre-filtro per scartare contenuti non pertinenti prima delle chiamate AI
 PAROLE_CHIAVE_ENERGY = [
     "energi", "transizione", "fotovolt", "rinnovab", "gse", "mase", "mimit",
     "biometan", "idrogen", "efficienza", "pompa di calore", "pannell",
@@ -66,7 +72,7 @@ def registra_elemento(identificativo):
     conn.close()
 
 # -------------------------------------------------------------
-# TRASMISSIONE TELEGRAM CON PULSANTI INTERATTIVI
+# TRASMISSIONE TELEGRAM CON PULSANTI
 # -------------------------------------------------------------
 def invia_telegram(chat_id, testo, reply_markup=None):
     token = str(TELEGRAM_BOT_TOKEN).strip()
@@ -87,48 +93,11 @@ def invia_telegram(chat_id, testo, reply_markup=None):
         if r.status_code != 200:
             payload.pop("parse_mode", None)
             r2 = requests.post(url_api, json=payload, timeout=15)
-            print(f"  [Telegram] Fallback a testo su {chat_id} (Status: {r2.status_code})")
+            print(f"  [Telegram] Inviato in formato testo su {chat_id} (Status: {r2.status_code})")
         else:
-            print(f"  [Telegram OK] Consegnato a {chat_id}")
+            print(f"  [Telegram OK] Consegnato su {chat_id}")
     except Exception as e:
         print(f"  [Telegram ERRORE] {e}")
-
-# -------------------------------------------------------------
-# SELEZIONE DINAMICA MODELLO GEMINI
-# -------------------------------------------------------------
-def ottieni_modello_funzionante():
-    global NOME_MODELLO_ATTIVO
-    if NOME_MODELLO_ATTIVO:
-        return NOME_MODELLO_ATTIVO
-
-    preferiti = [
-        "gemini-2.0-flash",
-        "gemini-2.5-flash",
-        "gemini-1.5-flash",
-        "gemini-1.5-pro"
-    ]
-
-    try:
-        modelli_raw = list(genai.list_models())
-        disponibili = [
-            m.name.replace("models/", "")
-            for m in modelli_raw
-            if "generateContent" in getattr(m, "supported_generation_methods", [])
-        ]
-        for p in preferiti:
-            if p in disponibili:
-                NOME_MODELLO_ATTIVO = p
-                print(f"Modello selezionato: {NOME_MODELLO_ATTIVO}")
-                return NOME_MODELLO_ATTIVO
-
-        if disponibili:
-            NOME_MODELLO_ATTIVO = disponibili[0]
-            return NOME_MODELLO_ATTIVO
-    except Exception:
-        pass
-
-    NOME_MODELLO_ATTIVO = "gemini-2.0-flash"
-    return NOME_MODELLO_ATTIVO
 
 # -------------------------------------------------------------
 # PRE-FILTRO LOCALE
@@ -225,7 +194,7 @@ def analizza_pagina(url):
         return "", []
 
 # -------------------------------------------------------------
-# VALUTAZIONE AI CON GENERAZIONE HASHTAG E PAUSA ANTI-429
+# VALUTAZIONE AI CON ROTAZIONE AUTOMATICA MODELLI E PAUSA CORRETTA
 # -------------------------------------------------------------
 def valuta_documento_con_ai(titolo, fonte, testo, allegati):
     prompt = f"""
@@ -237,10 +206,10 @@ def valuta_documento_con_ai(titolo, fonte, testo, allegati):
     {testo}
 
     Istruzioni:
-    Valuta se riguarda: efficienza energetica, FER, Transizione 5.0, crediti d'imposta, CER o bandi ambientali.
+    Valuta se riguarda: efficienza energetica, FER, Transizione 5.0, crediti d'imposta, CER o bandi per la sostenibilità.
     Se NON pertinente, rispondi: {{"pertinente": false}}
 
-    Se PERTINENTE, compila solo i target realmente interessati (tra PMI, INSTALLATORI, PROFESSIONISTI, ENTI) e aggiungi 3 hashtag pertinenti (es: "#Transizione50 #Fotovoltaico #FondoPerduto"):
+    Se PERTINENTE, compila solo i target realmente interessati (tra PMI, INSTALLATORI, PROFESSIONISTI, ENTI) e includi 3 hashtag:
     {{
       "pertinente": true,
       "rating": 4,
@@ -283,10 +252,10 @@ def valuta_documento_con_ai(titolo, fonte, testo, allegati):
     }}
     """
 
-    for tentativo in range(3):
+    for nome_modello in MODELLI_GEMINI:
         try:
-            modello_nome = ottieni_modello_funzionante()
-            model = genai.GenerativeModel(modello_nome)
+            print(f"    [AI] Chiamata al modello: {nome_modello}...")
+            model = genai.GenerativeModel(nome_modello)
             res = model.generate_content(prompt)
             raw_text = res.text.strip()
             
@@ -297,23 +266,33 @@ def valuta_documento_con_ai(titolo, fonte, testo, allegati):
             if raw_text.endswith("```"):
                 raw_text = raw_text[:-3]
             
-            # Pausa prudenziale di 13s per rispettare i limiti Free di 5 req/min
-            time.sleep(13)
+            time.sleep(6)  # Pausa breve di sicurezza
             return json.loads(raw_text.strip())
 
         except Exception as e:
             err_str = str(e)
             if "429" in err_str or "quota" in err_str.lower():
-                print(f"    [Attesa Quota 429] Pausa 35s prima di riprovare ({tentativo+1}/3)...")
-                time.sleep(35)
+                print(f"    [Quota 429 su {nome_modello}] Cambio automatico al modello successivo...")
+                time.sleep(5)
+                continue
             else:
-                print(f"    [Errore Gemini] {e}")
-                break
+                print(f"    [Errore con {nome_modello}] {e}")
+                time.sleep(3)
+                continue
 
-    return {"pertinente": False}
+    # Se tutti i modelli hanno restituito 429, attende 45 secondi prima dell'ultimo tentativo
+    print("    [Pausa Globale 45s] Quota esaurita su tutti i modelli. Attesa sblocco...")
+    time.sleep(45)
+    try:
+        model = genai.GenerativeModel("gemini-1.5-flash")
+        res = model.generate_content(prompt)
+        raw_text = res.text.strip().removeprefix("```json").removeprefix("```").removesuffix("```")
+        return json.loads(raw_text.strip())
+    except Exception:
+        return {"pertinente": False}
 
 # -------------------------------------------------------------
-# DISPATCH TELEGRAM CON PULSANTI WHATSAPP & WEB
+# DISPATCH TELEGRAM PERSONALIZZATO
 # -------------------------------------------------------------
 def inoltra_a_canali(dati, url_fonte, fonte_originale):
     schede = dati.get("schede", {})
@@ -346,7 +325,7 @@ def inoltra_a_canali(dati, url_fonte, fonte_originale):
         testo_wa = quote(f"Salve Enertekno, vorrei richiedere un pre-screening per la mia azienda sul bando: {s.get('titolo')}")
         tastiera = {
             "inline_keyboard": [
-                [{"text": "💬 Richiedi Pre-screening su WhatsApp", "url": f"[https://wa.me/](https://wa.me/){WHATSAPP_NUMERO}?text={testo_wa}"}],
+                [{"text": "💬 Richiedi Pre-screening su WhatsApp", "url": f"https://wa.me/{WHATSAPP_NUMERO}?text={testo_wa}"}],
                 [{"text": "📄 Scheda Ufficiale & Fonte", "url": url_fonte}]
             ]
         }
@@ -370,7 +349,7 @@ def inoltra_a_canali(dati, url_fonte, fonte_originale):
         testo_wa = quote(f"Salve Enertekno, ho pratiche/clienti interessati a: {s.get('titolo')}. Vorrei supporto tecnico.")
         tastiera = {
             "inline_keyboard": [
-                [{"text": "💬 Supporto Pratiche su WhatsApp", "url": f"[https://wa.me/](https://wa.me/){WHATSAPP_NUMERO}?text={testo_wa}"}],
+                [{"text": "💬 Supporto Pratiche su WhatsApp", "url": f"https://wa.me/{WHATSAPP_NUMERO}?text={testo_wa}"}],
                 [{"text": "📄 Scheda Tecnica Ufficiale", "url": url_fonte}]
             ]
         }
@@ -394,7 +373,7 @@ def inoltra_a_canali(dati, url_fonte, fonte_originale):
         testo_wa = quote(f"Salve Enertekno, vorrei approfondire la conformità e diagnosi energetica per: {s.get('titolo')}")
         tastiera = {
             "inline_keyboard": [
-                [{"text": "💬 Collabora con Enertekno su WhatsApp", "url": f"[https://wa.me/](https://wa.me/){WHATSAPP_NUMERO}?text={testo_wa}"}],
+                [{"text": "💬 Collabora con Enertekno su WhatsApp", "url": f"https://wa.me/{WHATSAPP_NUMERO}?text={testo_wa}"}],
                 [{"text": "📄 Testo Normativo Ufficiale", "url": url_fonte}]
             ]
         }
@@ -418,21 +397,17 @@ def inoltra_a_canali(dati, url_fonte, fonte_originale):
         testo_wa = quote(f"Salve Enertekno, siamo un Ente locale e vorremmo assistenza tecnica RUP per il bando: {s.get('titolo')}")
         tastiera = {
             "inline_keyboard": [
-                [{"text": "💬 Assistenza RUP su WhatsApp", "url": f"[https://wa.me/](https://wa.me/){WHATSAPP_NUMERO}?text={testo_wa}"}],
+                [{"text": "💬 Assistenza RUP su WhatsApp", "url": f"https://wa.me/{WHATSAPP_NUMERO}?text={testo_wa}"}],
                 [{"text": "📄 Bando e Modulistica", "url": url_fonte}]
             ]
         }
         invia_telegram(CANALI["ENTI"], msg, reply_markup=tastiera)
 
 # -------------------------------------------------------------
-# AVVIO OPERATIVO
+# AVVIO OPERATIVO (MAX 3 BANDI QUALIFICATI PER RUN)
 # -------------------------------------------------------------
 def avvia_agente():
     print("=== AVVIO MONITORAGGIO ENERTEKNO ===")
-    
-    # Reset della memoria per mostrare subito le nuove schede con pulsanti
-    if os.path.exists("storico.db"):
-        os.remove("storico.db")
 
     if not GEMINI_API_KEY:
         print("❌ ERRORE: GEMINI_API_KEY assente.")
@@ -445,32 +420,33 @@ def avvia_agente():
     print(f"Scansione completata: trovati {len(voci)} elementi complessivi.")
 
     conteggio_inviati = 0
+    LIMITE_INVIO_PER_RUN = 3  # Previene la saturazione delle quote gratuite
+
     for idx, voce in enumerate(voci, start=1):
+        if conteggio_inviati >= LIMITE_INVIO_PER_RUN:
+            print(f"\n[Soglia raggiunta] Inviati {LIMITE_INVIO_PER_RUN} bandi con successo. Gli altri verranno elaborati al prossimo ciclo.")
+            break
+
         id_elemento = voce["id"]
         
         if elemento_gia_notificato(id_elemento):
             continue
 
-        print(f"\n[{idx}/{len(voci)}] Fonte: {voce['fonte']} | Titolo: {voce['titolo'][:45]}...")
         testo, allegati = analizza_pagina(voce["link"])
-        
         if len(testo) < 80:
-            print("  -> Testo non sufficiente, saltato.")
             registra_elemento(id_elemento)
             continue
 
-        # Pre-filtro a costo zero
         if not ha_attinenza_energetica(voce["titolo"], testo):
-            print("  -> Escluso dal pre-filtro (non attinente a energia/PMI).")
             registra_elemento(id_elemento)
             continue
 
-        print("  -> ✅ Notizia attinente: analisi verticale con Gemini...")
+        print(f"\n[{idx}/{len(voci)}] Qualificato: {voce['titolo'][:45]}...")
         valutazione = valuta_documento_con_ai(voce["titolo"], voce["fonte"], testo, allegati)
 
         if valutazione.get("pertinente") and valutazione.get("schede"):
             destinatari = list(valutazione["schede"].keys())
-            print(f"  -> Inoltro con pulsanti per i target: {destinatari}")
+            print(f"  -> Inoltro schede con pulsanti per i target: {destinatari}")
             inoltra_a_canali(valutazione, voce["link"], voce["fonte"])
             conteggio_inviati += 1
         
