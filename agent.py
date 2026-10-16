@@ -421,6 +421,10 @@ def inoltra_a_canali(dati, url_fonte, fonte_originale):
 # -------------------------------------------------------------
 def avvia_agente():
     print("=== AVVIO MONITORAGGIO ENERTEKNO ===")
+
+    # AGGIUNGI QUESTE DUE RIGHE PER SVUOTARE LA MEMORIA:
+    if os.path.exists("storico.db"):
+        os.remove("storico.db")
     
     if not GEMINI_API_KEY:
         print("❌ ERRORE: GEMINI_API_KEY non configurata.")
