@@ -106,7 +106,7 @@ FOCUS_SETTIMANALI = [
 ]
 
 # -------------------------------------------------------------
-# DATABASE E CONTROLLO ATTIVITÀ
+# DATABASE E GESTIONE SCHEMA AUTOMATICA
 # -------------------------------------------------------------
 def normalizza_url(url):
     parsed = urlparse(url)
@@ -115,6 +115,8 @@ def normalizza_url(url):
 def init_db():
     conn = sqlite3.connect("storico.db")
     c = conn.cursor()
+    
+    # 1. Crea la tabella se non esiste
     c.execute("""
         CREATE TABLE IF NOT EXISTS elementi_notificati (
             id TEXT PRIMARY KEY,
@@ -122,6 +124,14 @@ def init_db():
             tipologia TEXT DEFAULT 'bando'
         )
     """)
+    
+    # 2. Migrazione dinamica: verifica se esiste la colonna tipologia
+    c.execute("PRAGMA table_info(elementi_notificati)")
+    colonne = [col[1] for col in c.fetchall()]
+    if 'tipologia' not in colonne:
+        print("  [Database] Aggiornamento schema in corso: aggiunta colonna 'tipologia'...")
+        c.execute("ALTER TABLE elementi_notificati ADD COLUMN tipologia TEXT DEFAULT 'bando'")
+        
     conn.commit()
     conn.close()
 
@@ -147,7 +157,11 @@ def notifiche_inviate_ultimi_giorni(giorni=7):
     conn = sqlite3.connect("storico.db")
     c = conn.cursor()
     limite = (datetime.now() - timedelta(days=giorni)).strftime('%Y-%m-%d %H:%M:%S')
-    c.execute("SELECT COUNT(*) FROM elementi_notificati WHERE data_inserimento >= ? AND tipologia != 'scartato'", (limite,))
+    c.execute("""
+        SELECT COUNT(*) FROM elementi_notificati 
+        WHERE data_inserimento >= ? 
+          AND (tipologia IS NULL OR tipologia NOT IN ('scartato', 'non_pertinente'))
+    """, (limite,))
     conteggio = c.fetchone()[0]
     conn.close()
     return conteggio
@@ -538,7 +552,6 @@ def esegui_focus_settimanale():
     """Invia una scheda di approfondimento su una misura attiva se non ci sono novità da 7 giorni."""
     print("\n[VERIFICA SETTIMANALE] Nessuna notifica recente. Ricerca focus da pubblicare...")
     
-    # Cerca il primo focus dell'archivio non ancora erogato negli ultimi 30 giorni
     focus_scelto = None
     for f in FOCUS_SETTIMANALI:
         if not elemento_gia_notificato(f["chiave"]):
@@ -625,7 +638,7 @@ def avvia_agente():
         id_elemento = voce["id"]
         titolo_sintetico = voce["titolo"][:42].strip()
 
-        # Log trasparente: Verifica database
+        # Log trasparente: Controllo archivio
         if elemento_gia_notificato(id_elemento):
             print(f"[{idx:02d}/{len(voci)}] [GIÀ NOTIFICATO] {titolo_sintetico}...")
             continue
@@ -636,13 +649,13 @@ def avvia_agente():
             registra_elemento(id_elemento, tipologia='scartato')
             continue
 
-        # Log trasparente: Verifica filtro energetico
+        # Log trasparente: Verifica pertinenza con parole chiave
         if not ha_attinenza_energetica(voce["titolo"], testo):
             print(f"[{idx:02d}/{len(voci)}] [NON ENERGETICO] {titolo_sintetico}...")
             registra_elemento(id_elemento, tipologia='scartato')
             continue
 
-        # Elemento qualificato per Gemini
+        # Inoltro a Gemini per qualificazione
         print(f"\n[{idx:02d}/{len(voci)}] >>> [ANALISI AI AVVIATA] {titolo_sintetico}...")
         chiamate_ai_effettuate += 1
         valutazione = valuta_documento_con_ai(voce["titolo"], voce["fonte"], testo, allegati)
@@ -658,7 +671,6 @@ def avvia_agente():
             registra_elemento(id_elemento, tipologia='non_pertinente')
 
     # CONTROLLO FALLBACK SETTIMANALE
-    # Se questo ciclo non ha inviato nulla E non ci sono stati invii negli ultimi 7 giorni
     if conteggio_inviati == 0:
         invii_recenti = notifiche_inviate_ultimi_giorni(giorni=7)
         print(f"\nVerifica attività: {invii_recenti} notifiche inviate negli ultimi 7 giorni.")
