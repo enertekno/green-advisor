@@ -31,7 +31,8 @@ GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
 # Modelli ufficiali validi e supportati
 MODELLI_DISPONIBILI = [
     "gemini-2.5-flash",
-    "gemini-2.5-flash-lite"
+    "gemini-3.5-flash-lite",
+    "gemini-3.5-flash"
 ]
 
 MAX_NOTIFICHE_GIORNALIERE = 3  # Max 3 notifiche al giorno (08:30, 12:00, 17:30)
@@ -453,14 +454,23 @@ def analizza_pagina(url):
         return "", []
 
 # -------------------------------------------------------------
-# VALUTAZIONE AI RIGOROSA CON DIAGNOSTICA ERRORI ESPLICITA
+# PULIZIA JSON E VALUTAZIONE AI CON API v1beta
 # -------------------------------------------------------------
+def pulisci_e_carica_json(testo_grezzo):
+    testo_pulito = testo_grezzo.strip()
+    # Rimuove eventuali blocchi markdown ```json ... ```
+    testo_pulito = re.sub(r'^```json\s*', '', testo_pulito, flags=re.IGNORECASE)
+    testo_pulito = re.sub(r'^```\s*', '', testo_pulito)
+    testo_pulito = re.sub(r'\s*```$', '', testo_pulito)
+    return json.loads(testo_pulito.strip())
+
 def valuta_documento_con_ai(titolo, fonte, testo, allegati):
     pdf_bytes, nome_pdf = scarica_primo_pdf(allegati)
 
     prompt = f"""
     Sei il Direttore Tecnico e Commerciale di Enertekno e Obiettivo Ambiente.
     Devi filtrare le notizie e tradurre quelle rilevanti in schede chiare e dirette.
+    RISPONDI ESCLUSIVAMENTE CON UN OGGETTO JSON VALIDO, senza testo introduttivo né commenti.
 
     Fonte: {fonte}
     Titolo: {titolo}
@@ -492,7 +502,7 @@ def valuta_documento_con_ai(titolo, fonte, testo, allegati):
     - Se per IMPRESE / PROCESSI PRODUTTIVI / MANOVRA / CONTO TERMICO: compila "PMI", "INSTALLATORI", "PROFESSIONISTI".
     - Se specificatamente per PA (escluso infrastrutture pubbliche): compila "ENTI".
 
-    Compila il JSON:
+    Struttura JSON richiesta:
     {{
       "pertinente": true,
       "categoria": "ANTICIPAZIONE_MANOVRA" oppure "INCENTIVO_IMPRESE" oppure "INCENTIVO_PRIVATI_FAMIGLIE" oppure "PROCEDURA_CONTO_TERMICO_NORMATIVA",
@@ -527,7 +537,11 @@ def valuta_documento_con_ai(titolo, fonte, testo, allegati):
     }}
     """
 
-    client = genai.Client(api_key=GEMINI_API_KEY)
+    # Forza l'utilizzo delle API v1beta che supportano nativamente response_mime_type="application/json"
+    client = genai.Client(
+        api_key=GEMINI_API_KEY,
+        http_options={'api_version': 'v1beta'}
+    )
 
     parti_contenuto = []
     if pdf_bytes:
@@ -537,16 +551,15 @@ def valuta_documento_con_ai(titolo, fonte, testo, allegati):
 
     for mod in MODELLI_DISPONIBILI:
         try:
-            print(f"    [AI] Valutazione con {mod}...")
+            print(f"    [AI] Valutazione con {mod} (v1beta)...")
             response = client.models.generate_content(
                 model=mod,
                 contents=parti_contenuto,
                 config=types.GenerateContentConfig(response_mime_type="application/json"),
             )
-            raw_text = response.text.strip()
-            time.sleep(10)
-            dati = json.loads(raw_text)
+            dati = pulisci_e_carica_json(response.text)
             dati["_errore_tecnico"] = False
+            time.sleep(10)
             return dati
         except Exception as e:
             err = str(e)
@@ -555,7 +568,6 @@ def valuta_documento_con_ai(titolo, fonte, testo, allegati):
                 time.sleep(30)
             continue
 
-    # Segnaliamo che l'AI non ha risposto per errore tecnico, così la news non viene bruciata nel DB
     return {"pertinente": False, "_errore_tecnico": True}
 
 # -------------------------------------------------------------
@@ -603,7 +615,7 @@ def inoltra_a_canali(dati, url_fonte, fonte_originale):
         testo_wa_ek = quote(f"Salve Enertekno, vorrei una verifica per: {titolo_box}")
         tastiera_ek = {
             "inline_keyboard": [
-                [{"text": "💬 Richiedi Studio di Fattibilità", "url": f"https://wa.me/{WHATSAPP_NUMERO}?text={testo_wa_ek}"}],
+                [{"text": "💬 Richiedi Studio di Fattibilità", "url": f"[https://wa.me/](https://wa.me/){WHATSAPP_NUMERO}?text={testo_wa_ek}"}],
                 [{"text": "🌐 Fonte Ufficiale", "url": url_fonte}]
             ]
         }
@@ -634,7 +646,7 @@ def inoltra_a_canali(dati, url_fonte, fonte_originale):
         testo_wa_oa = quote(f"Salve Obiettivo Ambiente, vorrei supporto tecnico per: {titolo_box}")
         tastiera_oa = {
             "inline_keyboard": [
-                [{"text": "💬 Chiedi al Desk Energia", "url": f"https://wa.me/{WHATSAPP_NUMERO}?text={testo_wa_oa}"}],
+                [{"text": "💬 Chiedi al Desk Energia", "url": f"[https://wa.me/](https://wa.me/){WHATSAPP_NUMERO}?text={testo_wa_oa}"}],
                 [{"text": "🌐 Fonte Ufficiale", "url": url_fonte}]
             ]
         }
@@ -661,7 +673,7 @@ def inoltra_a_canali(dati, url_fonte, fonte_originale):
         testo_wa_inst = quote(f"Salve Enertekno, vorrei una consulenza sulle pratiche/adempimenti per: {titolo_box}")
         tastiera_inst = {
             "inline_keyboard": [
-                [{"text": "💬 Richiedi Consulenza Pratica GSE/ENEA", "url": f"https://wa.me/{WHATSAPP_NUMERO}?text={testo_wa_inst}"}],
+                [{"text": "💬 Richiedi Consulenza Pratica GSE/ENEA", "url": f"[https://wa.me/](https://wa.me/){WHATSAPP_NUMERO}?text={testo_wa_inst}"}],
                 [{"text": "🌐 Regole & Fonte Ufficiale", "url": url_fonte}]
             ]
         }
@@ -688,7 +700,7 @@ def inoltra_a_canali(dati, url_fonte, fonte_originale):
         testo_wa_prof = quote(f"Salve Enertekno, vorrei confrontarmi sugli adempimenti tecnici per: {titolo_box}")
         tastiera_prof = {
             "inline_keyboard": [
-                [{"text": "💬 Collabora con il Desk Tecnico", "url": f"https://wa.me/{WHATSAPP_NUMERO}?text={testo_wa_prof}"}],
+                [{"text": "💬 Collabora con il Desk Tecnico", "url": f"[https://wa.me/](https://wa.me/){WHATSAPP_NUMERO}?text={testo_wa_prof}"}],
                 [{"text": "🌐 Testo Ufficiale", "url": url_fonte}]
             ]
         }
@@ -713,7 +725,7 @@ def inoltra_a_canali(dati, url_fonte, fonte_originale):
         testo_wa_enti = quote(f"Salve Enertekno, chiediamo supporto RUP per: {titolo_box}")
         tastiera_enti = {
             "inline_keyboard": [
-                [{"text": "💬 Assistenza RUP WhatsApp", "url": f"https://wa.me/{WHATSAPP_NUMERO}?text={testo_wa_enti}"}],
+                [{"text": "💬 Assistenza RUP WhatsApp", "url": f"[https://wa.me/](https://wa.me/){WHATSAPP_NUMERO}?text={testo_wa_enti}"}],
                 [{"text": "🌐 Fonte Istituzionale", "url": url_fonte}]
             ]
         }
