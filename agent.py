@@ -28,7 +28,6 @@ CANALI = {
 
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
 
-# Modelli ufficiali validi e supportati
 MODELLI_DISPONIBILI = [
     "gemini-2.5-flash",
     "gemini-3.5-flash-lite",
@@ -202,12 +201,25 @@ def scrivi_stato_bot(chiave, valore):
     conn.close()
 
 # -------------------------------------------------------------
-# TRASMISSIONE TELEGRAM
+# TRASMISSIONE TELEGRAM CON VALIDAZIONE LINK E DIAGNOSTICA
 # -------------------------------------------------------------
 def invia_telegram(chat_id, testo, reply_markup=None):
     token = str(TELEGRAM_BOT_TOKEN).strip()
     url_api = f"https://api.telegram.org/bot{token}/sendMessage"
-    url_api = re.sub(r'\[.*?\]\((.*?)\)', r'\1', url_api).replace("[", "").replace("]", "")
+
+    # Validazione pulsanti per prevenire errori 400 Bad Request su URL
+    tastiera_valida = None
+    if reply_markup and "inline_keyboard" in reply_markup:
+        righe_valide = []
+        for riga in reply_markup["inline_keyboard"]:
+            pulsanti_validi = [
+                btn for btn in riga
+                if btn.get("url", "").startswith(("http://", "https://"))
+            ]
+            if pulsanti_validi:
+                righe_valide.append(pulsanti_validi)
+        if righe_valide:
+            tastiera_valida = {"inline_keyboard": righe_valide}
 
     payload = {
         "chat_id": chat_id,
@@ -215,19 +227,22 @@ def invia_telegram(chat_id, testo, reply_markup=None):
         "parse_mode": "Markdown",
         "disable_web_page_preview": True
     }
-    if reply_markup:
-        payload["reply_markup"] = reply_markup
+    if tastiera_valida:
+        payload["reply_markup"] = tastiera_valida
 
     try:
         r = requests.post(url_api, json=payload, timeout=15)
         if r.status_code != 200:
             payload.pop("parse_mode", None)
             r2 = requests.post(url_api, json=payload, timeout=15)
-            print(f"    [Telegram] Fallback testo normale su {chat_id} (Status: {r2.status_code})")
+            if r2.status_code == 200:
+                print(f"    [Telegram OK - Testo semplice] Recapitato su {chat_id}")
+            else:
+                print(f"    ❌ [Telegram ERRORE {r2.status_code}] su {chat_id}: {r2.text}")
         else:
             print(f"    [Telegram OK] Recapitato su {chat_id}")
     except Exception as e:
-        print(f"    [Telegram ERRORE] {e}")
+        print(f"    [Telegram ERRORE CONNESSIONE] {e}")
 
 # -------------------------------------------------------------
 # BOT BIDIREZIONALE: COMANDI INTERATTIVI
@@ -443,7 +458,8 @@ def analizza_pagina(url):
             if href.lower().endswith('.pdf') or any(k in href.lower() for k in ['allegat', 'decreto', 'guida', 'faq', 'disciplinare']):
                 if href.startswith('/'):
                     href = urljoin(url, href)
-                allegati.append({"nome": label or "Scarica Documento", "url": href})
+                if href.startswith(('http://', 'https://')):
+                    allegati.append({"nome": label or "Scarica Documento", "url": href})
 
         for s in soup(['script', 'style', 'nav', 'footer', 'header']):
             s.extract()
@@ -458,7 +474,6 @@ def analizza_pagina(url):
 # -------------------------------------------------------------
 def pulisci_e_carica_json(testo_grezzo):
     testo_pulito = testo_grezzo.strip()
-    # Rimuove eventuali blocchi markdown ```json ... ```
     testo_pulito = re.sub(r'^```json\s*', '', testo_pulito, flags=re.IGNORECASE)
     testo_pulito = re.sub(r'^```\s*', '', testo_pulito)
     testo_pulito = re.sub(r'\s*```$', '', testo_pulito)
@@ -537,7 +552,6 @@ def valuta_documento_con_ai(titolo, fonte, testo, allegati):
     }}
     """
 
-    # Forza l'utilizzo delle API v1beta che supportano nativamente response_mime_type="application/json"
     client = genai.Client(
         api_key=GEMINI_API_KEY,
         http_options={'api_version': 'v1beta'}
@@ -577,7 +591,7 @@ def inoltra_a_canali(dati, url_fonte, fonte_originale):
     schede = dati.get("schede", {})
     categoria = dati.get("categoria", "INCENTIVO_IMPRESE")
     titolo_box = dati.get("titolo_efficace", "AGGIORNAMENTO EFFICIENZA ENERGETICA").upper()
-    allegati = dati.get("documenti_utili", [])
+    allegati = [d for d in dati.get("documenti_utili", []) if d.get("url", "").startswith(("http://", "https://"))]
 
     allegati_str = ""
     if allegati:
