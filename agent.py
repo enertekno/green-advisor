@@ -28,12 +28,13 @@ CANALI = {
 
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
 
+# Modelli ufficiali validi e supportati
 MODELLI_DISPONIBILI = [
     "gemini-2.5-flash",
-    "gemini-3.8-flash"
+    "gemini-2.5-flash-lite"
 ]
 
-MAX_NOTIFICHE_GIORNALIERE = 3  # 1 alle 08:30, 1 alle 12:00, 1 alle 17:30
+MAX_NOTIFICHE_GIORNALIERE = 3  # Max 3 notifiche al giorno (08:30, 12:00, 17:30)
 
 # -------------------------------------------------------------
 # PRE-FILTRI TEMATICI STRETTI & BLACKLIST INFRASTRUTTURE
@@ -53,7 +54,8 @@ PAROLE_CONTESTO_NORMATIVO = [
     "agevolaz", "contribut", "finanziament", "avviso", "decreto",
     "legge di bilancio", "manovra", "voucher", "cciaa", "camera di commercio",
     "circolare", "regole operative", "portaltermico", "gse", "enea",
-    "arera", "norma cei", "norma uni", "delibera", "dgr", "scadenza"
+    "arera", "norma cei", "norma uni", "delibera", "dgr", "scadenza",
+    "fondi", "piattaforma", "mase", "mimit", "impianti"
 ]
 
 # Esclusione tassativa di infrastrutture pubbliche e argomenti fuori target
@@ -67,7 +69,7 @@ PAROLE_ESCLUSIONE = [
 ]
 
 # -------------------------------------------------------------
-# SCHEDE PROCEDURALI CONTO TERMICO & BESS (PER COMANDO /contotermico)
+# SCHEDE PROCEDURALI CONTO TERMICO & BESS (COMANDO /contotermico)
 # -------------------------------------------------------------
 GUIDE_CONTO_TERMICO_INSTALLATORI = [
     {
@@ -148,7 +150,6 @@ def registra_elemento(identificativo, tipologia='bando'):
     conn.close()
 
 def notifiche_inviate_oggi():
-    """Conta quante notifiche reali sono già state inviate nella giornata odierna."""
     conn = sqlite3.connect("storico.db")
     c = conn.cursor()
     inizio_giornata = datetime.now().strftime('%Y-%m-%d 00:00:00')
@@ -239,7 +240,8 @@ def elabora_comandi_telegram_in_arrivo():
         r = requests.get(url, timeout=10)
         if r.status_code != 200:
             return
-        aggiornamenti = r.json().get("result", [])
+        dati = r.json()
+        aggiornamenti = dati.get("result", [])
         if not aggiornamenti:
             return
 
@@ -311,40 +313,32 @@ def elabora_comandi_telegram_in_arrivo():
 def ha_attinenza_stretta(titolo, testo):
     contenuto = (titolo + " " + testo).lower()
 
-    # 1. Esclusione immediata infrastrutture pubbliche e rumore
     if any(esclusa in contenuto for esclusa in PAROLE_ESCLUSIONE):
         return False
 
-    # 2. Deve contenere almeno un tema core (BESS, FV, PdC, Efficienza processi, Transizione, Conto Termico)
     ha_tema_core = any(core in contenuto for core in PAROLE_CORE_ENERGIA)
     if not ha_tema_core:
         return False
 
-    # 3. Deve essere legato a un bando, incentivo, legge di bilancio (aiuti), normativa tecnica o procedura
     ha_contesto = any(ctx in contenuto for ctx in PAROLE_CONTESTO_NORMATIVO)
     return ha_contesto
 
 # -------------------------------------------------------------
-# RACCOLTA FONTI MAPPATE (SENZA PORTALI GENERALISTI RUMOROSI)
+# RACCOLTA FONTI MAPPATE
 # -------------------------------------------------------------
 def estrai_novita_fonti():
     novita_prioritarie = []
     novita_secondarie = []
 
     siti_prioritari = [
-        # === 1. ENTI ENERGIA, CONTO TERMICO, BESS & REGOLAZIONE ===
         {"url": "https://www.gse.it/servizi-per-te/efficienza-energetica/conto-termico", "fonte": "GSE - Conto Termico"},
         {"url": "https://www.gse.it/servizi-per-te/attuazione-misure-pnrr/transizione-5-0", "fonte": "GSE - Transizione 5.0"},
         {"url": "https://www.gse.it/media/avvisi", "fonte": "GSE - Avvisi & Regole Operative"},
         {"url": "https://www.mase.gov.it/bandi", "fonte": "MASE - Bandi & Decreti Energia"},
         {"url": "https://www.mimit.gov.it/it/notizie-stampa", "fonte": "MIMIT - Incentivi & Transizione Imprese"},
         {"url": "https://www.arera.it/atti-e-provvedimenti/delibere", "fonte": "ARERA - Normativa Tecnica & Reti"},
-
-        # === 2. AGGREGATORI NAZIONALI & CAMERALI ===
         {"url": "https://www.incentivi.gov.it/it/catalogo", "fonte": "Incentivi.gov.it - Catalogo Nazionale"},
         {"url": "https://www.unioncamere.gov.it/comunicazione/primo-piano", "fonte": "Unioncamere - Bandi Voucher CCIAA"},
-
-        # === 3. BOLLETTINI REGIONALI & PRESIDI TERRITORIALI MAPPATI ===
         {"url": "https://bur.regione.veneto.it/", "fonte": "BUR Regione Veneto"},
         {"url": "https://consultazioneburl.servizirl.it/", "fonte": "BURL Regione Lombardia"},
         {"url": "https://bur.regione.emilia-romagna.it/", "fonte": "BURERT Emilia-Romagna"},
@@ -419,12 +413,12 @@ def estrai_novita_fonti():
 # -------------------------------------------------------------
 # DOWNLOAD PDF ED ESTRAZIONE PAGINA
 # -------------------------------------------------------------
-def scarica_primo_pdf(allegati, max_bytes=4*1024*1024):
+def scarica_primo_pdf(allegati, max_bytes=3*1024*1024):
     for doc in allegati:
         url_file = doc.get("url", "")
         if url_file.lower().endswith(".pdf") or "pdf" in url_file.lower():
             try:
-                r = requests.get(url_file, headers={'User-Agent': 'Mozilla/5.0'}, stream=True, timeout=12)
+                r = requests.get(url_file, headers={'User-Agent': 'Mozilla/5.0'}, stream=True, timeout=10)
                 if r.status_code == 200:
                     contenuto = bytearray()
                     for chunk in r.iter_content(chunk_size=65536):
@@ -454,19 +448,19 @@ def analizza_pagina(url):
             s.extract()
 
         testo = " ".join(soup.stripped_strings)
-        return testo[:15000], allegati[:4]
+        return testo[:12000], allegati[:3]
     except Exception:
         return "", []
 
 # -------------------------------------------------------------
-# VALUTAZIONE AI RIGOROSA & FOCUS INSTALLATORI (CONTO TERMICO)
+# VALUTAZIONE AI RIGOROSA CON DIAGNOSTICA ERRORI ESPLICITA
 # -------------------------------------------------------------
 def valuta_documento_con_ai(titolo, fonte, testo, allegati):
     pdf_bytes, nome_pdf = scarica_primo_pdf(allegati)
 
     prompt = f"""
     Sei il Direttore Tecnico e Commerciale di Enertekno e Obiettivo Ambiente.
-    Devi filtrare con RIGORE ESTREMO le notizie e tradurre solo quelle davvero rilevanti in schede chiare e dirette.
+    Devi filtrare le notizie e tradurre quelle rilevanti in schede chiare e dirette.
 
     Fonte: {fonte}
     Titolo: {titolo}
@@ -474,7 +468,7 @@ def valuta_documento_con_ai(titolo, fonte, testo, allegati):
     Testo:
     {testo}
 
-    CRITERI TASSATIVI DI AMMISSIONE (SE NON RIENTRA QUI, RISPONDI {{"pertinente": false}}):
+    CRITERI DI AMMISSIONE (SE NON RIENTRA QUI, RISPONDI {{"pertinente": false}}):
     1. TEMI AMMESSI:
        - Efficienza energetica (inclusa efficienza energetica nei processi produttivi / industriali).
        - Transizione energetica (Transizione 5.0, CER).
@@ -485,13 +479,13 @@ def valuta_documento_con_ai(titolo, fonte, testo, allegati):
        - Legge di Bilancio / Manovra: SOLO nella parte dedicata agli aiuti/detrazioni/incentivi alle imprese e ai cittadini/famiglie in materia di efficienza energetica, transizione energetica, pompe di calore, fotovoltaico, BESS.
     2. ESCLUSIONE ASSOLUTA (pertinente: false):
        - Infrastrutture pubbliche (strade, ponti, ferrovie, porti, aeroporti, dighe, acquedotti, trasporto pubblico, lavori stradali).
-       - Notizie politiche generiche, cronaca, geopolitica o temi ambientali privi di risvolti impiantistici, normativi o agevolativi.
+       - Cronaca o geopolitica priva di impatti su impianti, norme tecniche o agevolazioni.
 
     REGOLE DI STILE E CANALE INSTALLATORI:
     - Linguaggio chiaro, zero burocratese.
     - Se è una bozza di Legge di Bilancio / DDL non ancora approvato in via definitiva, imposta categoria = "ANTICIPAZIONE_MANOVRA".
     - SPECIFICO PER IL CANALE "INSTALLATORI":
-      Focus massimo su procedure, vincoli tecnici e adempimenti pratici (es. Portaltermico GSE, 60 giorni fine lavori, catalogo apparecchi, obbligo abbinamento FV+BESS a pompa di calore nel Conto Termico 3.0, diagnosi/APE, pratiche ENEA) formulati per spingere l'installatore a chiedere consulenza tecnica a Enertekno per gestire la pratica del suo cliente.
+      Focus massimo su procedure, vincoli tecnici e adempimenti pratici (es. Portaltermico GSE, 60 giorni fine lavori, catalogo apparecchi, obbligo abbinamento FV+BESS a pompa di calore nel Conto Termico 3.0, diagnosi/APE, pratiche ENEA) formulati per spingere l'installatore a chiedere consulenza tecnica a Enertekno.
 
     Smistamento target:
     - Se bando/incentivo solo per PRIVATI o FAMIGLIE (no imprese): compila SOLO "INSTALLATORI" e "PROFESSIONISTI".
@@ -543,258 +537,6 @@ def valuta_documento_con_ai(titolo, fonte, testo, allegati):
 
     for mod in MODELLI_DISPONIBILI:
         try:
-            print(f"    [AI] Valutazione stretta con {mod}...")
+            print(f"    [AI] Valutazione con {mod}...")
             response = client.models.generate_content(
                 model=mod,
-                contents=parti_contenuto,
-                config=types.GenerateContentConfig(response_mime_type="application/json"),
-            )
-            raw_text = response.text.strip()
-            time.sleep(14)
-            return json.loads(raw_text)
-        except Exception as e:
-            err = str(e)
-            if "RESOURCE_EXHAUSTED" in err and ("9h" in err or "quotaId" in err):
-                continue
-            elif "429" in err or "quota" in err.lower():
-                time.sleep(45)
-                continue
-            else:
-                continue
-
-    return {"pertinente": False}
-
-# -------------------------------------------------------------
-# DISPATCH CANALI TELEGRAM
-# -------------------------------------------------------------
-def inoltra_a_canali(dati, url_fonte, fonte_originale):
-    schede = dati.get("schede", {})
-    categoria = dati.get("categoria", "INCENTIVO_IMPRESE")
-    titolo_box = dati.get("titolo_efficace", "AGGIORNAMENTO EFFICIENZA ENERGETICA").upper()
-    allegati = dati.get("documenti_utili", [])
-
-    allegati_str = ""
-    if allegati:
-        allegati_str = "\n📄 *Documenti ufficiali:*\n" + "".join(
-            f"• [{doc.get('nome', 'Scarica file')}]({doc.get('url')})\n" for doc in allegati
-        )
-
-    avviso_bozza = ""
-    if categoria == "ANTICIPAZIONE_MANOVRA":
-        avviso_bozza = (
-            "⚠️ *NOTA: PROPOSTA LEGGE DI BILANCIO (NON ANCORA DEFINITIVA)*\n"
-            "_Misura inserita nella manovra in discussione: attendere l'approvazione definitiva prima di avviare i lavori._\n\n"
-        )
-
-    # 1A. CANALE DIRETTO ENERTEKNO - PMI & PROCESSI PRODUTTIVI
-    if "PMI" in schede and CANALI.get("PMI_ENERTEKNO"):
-        s = schede["PMI"]
-        msg_ek = (
-            f"⚡ *{titolo_box}*\n"
-            f"_{fonte_originale}_\n\n"
-            f"{avviso_bozza}"
-            f"💰 *Cosa prevede:*\n"
-            f"{s.get('sintesi_vantaggio')}\n\n"
-            f"📈 *Impatto economico & ROI:*\n"
-            f"{s.get('esempio_rientro')}\n\n"
-            f"🏭 *Chi può accedere:*\n"
-            f"{s.get('chi_accede_in_chiaro')}\n\n"
-            f"⏱ *Modalità & Scadenza:*\n"
-            f"{s.get('come_funziona_sportello')}\n\n"
-            f"🎯 *Cosa fare subito:*\n"
-            f"{s.get('cosa_fare_ora')}\n"
-            f"{allegati_str}\n"
-            f"#Enertekno #EfficienzaEnergetica #Fotovoltaico #BESS"
-        )
-        testo_wa_ek = quote(f"Salve Enertekno, vorrei una verifica per: {titolo_box}")
-        tastiera_ek = {
-            "inline_keyboard": [
-                [{"text": "💬 Richiedi Studio di Fattibilità", "url": f"https://wa.me/{WHATSAPP_NUMERO}?text={testo_wa_ek}"}],
-                [{"text": "🌐 Fonte Ufficiale", "url": url_fonte}]
-            ]
-        }
-        invia_telegram(CANALI["PMI_ENERTEKNO"], msg_ek, reply_markup=tastiera_ek)
-        salva_scheda_archivio(url_fonte + "_PMI", titolo_box, "PMI", msg_ek)
-
-    # 1B. CANALE OBIETTIVO AMBIENTE
-    if "PMI" in schede and CANALI.get("OBIETTIVO_AMBIENTE"):
-        s = schede["PMI"]
-        msg_oa = (
-            f"🏢 *OBIETTIVO AMBIENTE | SPORTELLO ENERGIA*\n\n"
-            f"⚡ *{titolo_box}*\n"
-            f"_{fonte_originale}_\n\n"
-            f"{avviso_bozza}"
-            f"💶 *Agevolazione / Novità:*\n"
-            f"{s.get('sintesi_vantaggio')}\n\n"
-            f"🏭 *Destinatari:*\n"
-            f"{s.get('chi_accede_in_chiaro')}\n\n"
-            f"📈 *Valutazione economica:*\n"
-            f"{s.get('esempio_rientro')}\n\n"
-            f"⏱ *Tempistiche:*\n"
-            f"{s.get('come_funziona_sportello')}\n\n"
-            f"⚖️ *Indicazione operativa:*\n"
-            f"{s.get('cosa_fare_ora')}\n"
-            f"{allegati_str}\n"
-            f"#ObiettivoAmbiente #TransizioneEnergetica #Efficienza"
-        )
-        testo_wa_oa = quote(f"Salve Obiettivo Ambiente, vorrei supporto tecnico per: {titolo_box}")
-        tastiera_oa = {
-            "inline_keyboard": [
-                [{"text": "💬 Chiedi al Desk Energia", "url": f"https://wa.me/{WHATSAPP_NUMERO}?text={testo_wa_oa}"}],
-                [{"text": "🌐 Fonte Ufficiale", "url": url_fonte}]
-            ]
-        }
-        invia_telegram(CANALI["OBIETTIVO_AMBIENTE"], msg_oa, reply_markup=tastiera_oa)
-
-    # 2. CANALE INSTALLATORI (FOCUS CONTO TERMICO, PROCEDURE & CONSULENZA)
-    if "INSTALLATORI" in schede and CANALI.get("INSTALLATORI"):
-        s = schede["INSTALLATORI"]
-        msg_inst = (
-            f"🔧 *FOCUS INSTALLATORI | PROCEDURE & AGEVOLAZIONI*\n\n"
-            f"📌 *{titolo_box}*\n"
-            f"_{fonte_originale}_\n\n"
-            f"{avviso_bozza}"
-            f"⚙️ *Impianti & Opportunità:*\n"
-            f"{s.get('opportunita_cantieri')}\n\n"
-            f"📋 *Procedure e Adempimenti (Conto Termico / GSE / ENEA):*\n"
-            f"{s.get('procedure_adempimenti_ct')}\n\n"
-            f"💼 *Supporto Pratiche & Consulenza Enertekno:*\n"
-            f"{s.get('leva_consulenza')}\n\n"
-            f"⏳ *Scadenze:* {s.get('scadenza')}\n"
-            f"{allegati_str}\n"
-            f"#ContoTermico #Installatori #PompeDiCalore #Fotovoltaico #BESS"
-        )
-        testo_wa_inst = quote(f"Salve Enertekno, vorrei una consulenza sulle pratiche/adempimenti per: {titolo_box}")
-        tastiera_inst = {
-            "inline_keyboard": [
-                [{"text": "💬 Richiedi Consulenza Pratica GSE/ENEA", "url": f"https://wa.me/{WHATSAPP_NUMERO}?text={testo_wa_inst}"}],
-                [{"text": "🌐 Regole & Fonte Ufficiale", "url": url_fonte}]
-            ]
-        }
-        invia_telegram(CANALI["INSTALLATORI"], msg_inst, reply_markup=tastiera_inst)
-        salva_scheda_archivio(url_fonte + "_INST", titolo_box, "INSTALLATORI", msg_inst)
-
-    # 3. CANALE PROFESSIONISTI
-    if "PROFESSIONISTI" in schede and CANALI.get("PROFESSIONISTI"):
-        s = schede["PROFESSIONISTI"]
-        msg_prof = (
-            f"📐 *NORMATIVA TECNICA & ASSEVERAZIONI*\n\n"
-            f"📌 *{titolo_box}*\n"
-            f"_{fonte_originale}_\n\n"
-            f"{avviso_bozza}"
-            f"⚖️ *Riferimento tecnico/normativo:*\n"
-            f"{s.get('quadro_normativo')}\n\n"
-            f"📑 *Diagnosi, APE & Asseverazioni:*\n"
-            f"{s.get('perizie_asseverazioni')}\n\n"
-            f"🔄 *Cumulabilità:* {s.get('cumulo_incentivi')}\n"
-            f"⏳ *Scadenze:* {s.get('scadenza')}\n"
-            f"{allegati_str}\n"
-            f"#NormativaTecnica #DiagnosiEnergetica #Asseverazioni"
-        )
-        testo_wa_prof = quote(f"Salve Enertekno, vorrei confrontarmi sugli adempimenti tecnici per: {titolo_box}")
-        tastiera_prof = {
-            "inline_keyboard": [
-                [{"text": "💬 Collabora con il Desk Tecnico", "url": f"https://wa.me/{WHATSAPP_NUMERO}?text={testo_wa_prof}"}],
-                [{"text": "🌐 Testo Ufficiale", "url": url_fonte}]
-            ]
-        }
-        invia_telegram(CANALI["PROFESSIONISTI"], msg_prof, reply_markup=tastiera_prof)
-
-    # 4. CANALE ENTI
-    if "ENTI" in schede and CANALI.get("ENTI"):
-        s = schede["ENTI"]
-        msg_enti = (
-            f"🏛 *EFFICIENZA ENERGETICA EDIFICI PA*\n\n"
-            f"📌 *{titolo_box}*\n"
-            f"_{fonte_originale}_\n\n"
-            f"{avviso_bozza}"
-            f"💶 *Misura:*\n"
-            f"{s.get('opportunita_pa')}\n\n"
-            f"⏱ *Indicazioni RUP:*\n"
-            f"{s.get('azione_rup')}\n\n"
-            f"⏳ *Scadenza:* {s.get('scadenza')}\n"
-            f"{allegati_str}\n"
-            f"#EfficienzaPA #ContoTermicoPA"
-        )
-        testo_wa_enti = quote(f"Salve Enertekno, chiediamo supporto RUP per: {titolo_box}")
-        tastiera_enti = {
-            "inline_keyboard": [
-                [{"text": "💬 Assistenza RUP WhatsApp", "url": f"https://wa.me/{WHATSAPP_NUMERO}?text={testo_wa_enti}"}],
-                [{"text": "🌐 Fonte Istituzionale", "url": url_fonte}]
-            ]
-        }
-        invia_telegram(CANALI["ENTI"], msg_enti, reply_markup=tastiera_enti)
-
-# -------------------------------------------------------------
-# AVVIO OPERATIVO CONTROLLATO (MAX 1 PER FASCIA, MAX 3 AL GIORNO)
-# -------------------------------------------------------------
-def avvia_agente():
-    ora_attuale = datetime.now().strftime("%H:%M")
-    print(f"=== AVVIO MONITORAGGIO MIRATO ENERTEKNO ({ora_attuale}) ===")
-
-    if not GEMINI_API_KEY:
-        print("❌ ERRORE: GEMINI_API_KEY assente.")
-        return
-
-    init_db()
-
-    # 1. Risponde sempre agli eventuali comandi diretti ricevuti dagli utenti (/cerca, /contotermico)
-    elabora_comandi_telegram_in_arrivo()
-
-    # 2. Controllo tetto massimo giornaliero (3 notifiche al giorno: 08:30, 12:00, 17:30)
-    inviate_oggi = notifiche_inviate_oggi()
-    print(f"Notifiche già inviate oggi: {inviate_oggi}/{MAX_NOTIFICHE_GIORNALIERE}")
-    if inviate_oggi >= MAX_NOTIFICHE_GIORNALIERE:
-        print("🛑 Raggiunto il limite massimo giornaliero di 3 notifiche. Nessun altro invio oggi.")
-        return
-
-    # 3. Scansione fonti mappate
-    voci = estrai_novita_fonti()
-    print(f"Scansione completata: {len(voci)} elementi candidati.\n")
-
-    conteggio_inviati_sessione = 0
-    chiamate_ai_effettuate = 0
-    MAX_CHIAMATE_AI = 5
-    TARGET_INVII_FASCIA = 1  # Al massimo 1 news per fascia oraria (08:30 / 12:00 / 17:30)
-
-    for idx, voce in enumerate(voci, start=1):
-        if conteggio_inviati_sessione >= TARGET_INVII_FASCIA or chiamate_ai_effettuate >= MAX_CHIAMATE_AI:
-            break
-
-        id_elemento = voce["id"]
-        titolo_sintetico = voce["titolo"][:45].strip()
-
-        if elemento_gia_notificato(id_elemento):
-            continue
-
-        testo, allegati = analizza_pagina(voce["link"])
-        if len(testo) < 80:
-            registra_elemento(id_elemento, tipologia='scartato')
-            continue
-
-        if not ha_attinenza_stretta(voce["titolo"], testo):
-            print(f"[{idx:02d}/{len(voci)}] [SCARTATO FUORI TARGET] {titolo_sintetico}...")
-            registra_elemento(id_elemento, tipologia='scartato')
-            continue
-
-        print(f"\n[{idx:02d}/{len(voci)}] >>> [ANALISI AI IN TARGET] {titolo_sintetico}...")
-        chiamate_ai_effettuate += 1
-        valutazione = valuta_documento_con_ai(voce["titolo"], voce["fonte"], testo, allegati)
-
-        if valutazione.get("pertinente") and valutazione.get("schede"):
-            destinatari = list(valutazione["schede"].keys())
-            print(f"  -> Pubblicazione su: {destinatari}")
-            inoltra_a_canali(valutazione, voce["link"], voce["fonte"])
-            conteggio_inviati_sessione += 1
-            registra_elemento(id_elemento, tipologia='notizia_o_bando')
-        else:
-            print("  -> Scartato dall'AI (non strettamente in target).")
-            registra_elemento(id_elemento, tipologia='non_pertinente')
-
-    if conteggio_inviati_sessione == 0:
-        print("\n✅ Nessuna novità rilevante in questa fascia oraria: nessun messaggio inviato.")
-    else:
-        print(f"\n✅ Ciclo completato: inviata {conteggio_inviati_sessione} scheda in target (Totale oggi: {inviate_oggi + conteggio_inviati_sessione}/{MAX_NOTIFICHE_GIORNALIERE}).")
-
-if __name__ == "__main__":
-    avvia_agente()
