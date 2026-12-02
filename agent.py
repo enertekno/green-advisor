@@ -34,7 +34,7 @@ MODELLI_DISPONIBILI = [
     "gemini-3.5-flash"
 ]
 
-MAX_NOTIFICHE_GIORNALIERE = 3  # Max 3 notifiche al giorno (08:30, 12:00, 17:30)
+MAX_NOTIFICHE_GIORNALIERE = 2  # 1 alle 08:30 e 1 alle 17:00
 
 # -------------------------------------------------------------
 # PRE-FILTRI TEMATICI STRETTI & BLACKLIST INFRASTRUTTURE
@@ -46,7 +46,8 @@ PAROLE_CORE_ENERGIA = [
     "accumulo", "batterie", "storage", "transizione 5.0", "cer",
     "comunità energet", "cogeneraz", "recupero termico", "inverter",
     "bems", "auditing energetico", "uni cei en 16247", "ecobonus",
-    "detrazioni fiscali", "detrazione", "rinnovabil"
+    "detrazioni fiscali", "detrazione", "rinnovabil", "audit102",
+    "energivor", "gasivor", "iso 50001"
 ]
 
 PAROLE_CONTESTO_NORMATIVO = [
@@ -55,10 +56,10 @@ PAROLE_CONTESTO_NORMATIVO = [
     "legge di bilancio", "manovra", "voucher", "cciaa", "camera di commercio",
     "circolare", "regole operative", "portaltermico", "gse", "enea",
     "arera", "norma cei", "norma uni", "delibera", "dgr", "scadenza",
-    "fondi", "piattaforma", "mase", "mimit", "impianti"
+    "fondi", "piattaforma", "mase", "mimit", "impianti", "linee guida",
+    "istruzioni operative", "obbligo"
 ]
 
-# Esclusione tassativa di infrastrutture pubbliche e argomenti fuori target
 PAROLE_ESCLUSIONE = [
     "infrastruttur", "autostrad", "ferrovi", "stradal", "ponte", "viadotto",
     "porto", "aeroporto", "trasporto pubblico", "metropolitana", "ciclovia",
@@ -207,7 +208,6 @@ def invia_telegram(chat_id, testo, reply_markup=None):
     token = str(TELEGRAM_BOT_TOKEN).strip()
     url_api = f"https://api.telegram.org/bot{token}/sendMessage"
 
-    # Validazione pulsanti per prevenire errori 400 Bad Request su URL
     tastiera_valida = None
     if reply_markup and "inline_keyboard" in reply_markup:
         righe_valide = []
@@ -277,7 +277,7 @@ def elabora_comandi_telegram_in_arrivo():
                 guida = (
                     "⚡ *DESK ENERGETICO ENERTEKNO & OBIETTIVO AMBIENTE*\n\n"
                     "Comandi disponibili:\n"
-                    "🔍 `/cerca <parola>` : cerca bandi e misure archiviate (es. `/cerca bess`, `/cerca conto termico`)\n"
+                    "🔍 `/cerca <parola>` : cerca bandi e misure archiviate (es. `/cerca bess`, `/cerca diagnosi`)\n"
                     "🔧 `/contotermico` : checklist procedure e adempimenti Conto Termico 3.0 per installatori\n"
                     "📞 `/contatti` : recapiti diretti per consulenza su pratiche GSE/ENEA e diagnosi"
                 )
@@ -340,19 +340,27 @@ def ha_attinenza_stretta(titolo, testo):
     return ha_contesto
 
 # -------------------------------------------------------------
-# RACCOLTA FONTI MAPPATE
+# RACCOLTA FONTI MAPPATE (ESTESA A DECRETI MASE & PORTALE ENEA)
 # -------------------------------------------------------------
 def estrai_novita_fonti():
     novita_prioritarie = []
     novita_secondarie = []
 
     siti_prioritari = [
+        # Sezioni Decreti & Bandi MASE
+        {"url": "https://www.mase.gov.it/bandi", "fonte": "MASE - Bandi & Avvisi"},
+        {"url": "https://www.mase.gov.it/decreti", "fonte": "MASE - Decreti Ministeriali & Direttoriali"},
+        {"url": "https://www.mase.gov.it/comunicati", "fonte": "MASE - Sala Stampa"},
+        # Sezioni ENEA Diagnosi Energetiche & Efficienza
+        {"url": "https://www.efficienzaenergetica.enea.it/per-le-imprese/diagnosi-energetiche.html", "fonte": "ENEA - Diagnosi Energetiche & Audit102"},
+        {"url": "https://www.efficienzaenergetica.enea.it/detrazioni-fiscali.html", "fonte": "ENEA - Detrazioni & Ecobonus"},
+        # GSE, MIMIT, ARERA
         {"url": "https://www.gse.it/servizi-per-te/efficienza-energetica/conto-termico", "fonte": "GSE - Conto Termico"},
         {"url": "https://www.gse.it/servizi-per-te/attuazione-misure-pnrr/transizione-5-0", "fonte": "GSE - Transizione 5.0"},
         {"url": "https://www.gse.it/media/avvisi", "fonte": "GSE - Avvisi & Regole Operative"},
-        {"url": "https://www.mase.gov.it/bandi", "fonte": "MASE - Bandi & Decreti Energia"},
         {"url": "https://www.mimit.gov.it/it/notizie-stampa", "fonte": "MIMIT - Incentivi & Transizione Imprese"},
         {"url": "https://www.arera.it/atti-e-provvedimenti/delibere", "fonte": "ARERA - Normativa Tecnica & Reti"},
+        # Aggregatori & Presidi Territoriali
         {"url": "https://www.incentivi.gov.it/it/catalogo", "fonte": "Incentivi.gov.it - Catalogo Nazionale"},
         {"url": "https://www.unioncamere.gov.it/comunicazione/primo-piano", "fonte": "Unioncamere - Bandi Voucher CCIAA"},
         {"url": "https://bur.regione.veneto.it/", "fonte": "BUR Regione Veneto"},
@@ -378,11 +386,13 @@ def estrai_novita_fonti():
                 if any(ex in stringa_controllo for ex in PAROLE_ESCLUSIONE):
                     continue
 
-                if len(testo) > 12 and any(k in stringa_controllo for k in [
+                if len(testo) > 8 and any(k in stringa_controllo for k in [
                     'efficienza energetica', 'transizione energetica', 'bess',
                     'fotovolt', 'pompa di calore', 'pompe di calore', 'conto termico',
                     'accumulo', 'batterie', 'transizione 5.0', 'cer', 'diagnosi energetica',
-                    'legge di bilancio', 'manovra', 'bando', 'contribut', 'voucher', 'incentiv'
+                    'diagnosi', 'audit102', 'energivor', 'gasivor', 'linee guida',
+                    'decreto direttoriale', 'decreto ministeriale', 'legge di bilancio',
+                    'manovra', 'bando', 'contribut', 'voucher', 'incentiv', 'dd_dee'
                 ]):
                     if href.startswith('/'):
                         href = urljoin(sito['url'], href)
@@ -396,7 +406,7 @@ def estrai_novita_fonti():
                         "fonte": sito['fonte']
                     })
                     trovati += 1
-                    if trovati >= 8:
+                    if trovati >= 20:
                         break
         except Exception:
             pass
@@ -413,7 +423,7 @@ def estrai_novita_fonti():
     for feed in feed_rss:
         try:
             dati = feedparser.parse(feed['url'])
-            for voce in dati.entries[:6]:
+            for voce in dati.entries[:8]:
                 if hasattr(voce, 'link'):
                     novita_secondarie.append({
                         "id": voce.link,
@@ -427,35 +437,41 @@ def estrai_novita_fonti():
     return novita_prioritarie + novita_secondarie
 
 # -------------------------------------------------------------
-# DOWNLOAD PDF ED ESTRAZIONE PAGINA
+# DOWNLOAD PDF ED ESTRAZIONE PAGINA (SUPPORTA LINK DIRETTI A PDF)
 # -------------------------------------------------------------
-def scarica_primo_pdf(allegati, max_bytes=3*1024*1024):
+def scarica_primo_pdf(allegati, max_bytes=4*1024*1024):
     for doc in allegati:
         url_file = doc.get("url", "")
         if url_file.lower().endswith(".pdf") or "pdf" in url_file.lower():
             try:
-                r = requests.get(url_file, headers={'User-Agent': 'Mozilla/5.0'}, stream=True, timeout=10)
+                r = requests.get(url_file, headers={'User-Agent': 'Mozilla/5.0'}, stream=True, timeout=12)
                 if r.status_code == 200:
                     contenuto = bytearray()
                     for chunk in r.iter_content(chunk_size=65536):
                         contenuto.extend(chunk)
                         if len(contenuto) > max_bytes:
                             break
-                    return bytes(contenuto), doc.get("nome", "Disciplinare")
+                    return bytes(contenuto), doc.get("nome", "Documento_Ufficiale.pdf")
             except Exception:
                 return None, None
     return None, None
 
 def analizza_pagina(url):
+    if url.lower().endswith(".pdf"):
+        return "DOCUMENTO PDF DIRETTO SCARICATO DALLA FONTE UFFICIALE", [{"nome": "Testo Integrale Decreto (PDF)", "url": url}]
+
     try:
         r = requests.get(url, headers={'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)'}, timeout=10)
+        if "application/pdf" in r.headers.get("Content-Type", "").lower():
+            return "DOCUMENTO PDF DIRETTO SCARICATO DALLA FONTE UFFICIALE", [{"nome": "Testo Integrale Decreto (PDF)", "url": url}]
+
         soup = BeautifulSoup(r.text, 'html.parser')
         
         allegati = []
         for a in soup.find_all('a', href=True):
             href = a['href']
             label = a.get_text(strip=True)
-            if href.lower().endswith('.pdf') or any(k in href.lower() for k in ['allegat', 'decreto', 'guida', 'faq', 'disciplinare']):
+            if href.lower().endswith('.pdf') or any(k in href.lower() for k in ['allegat', 'decreto', 'guida', 'faq', 'disciplinare', 'istruzion']):
                 if href.startswith('/'):
                     href = urljoin(url, href)
                 if href.startswith(('http://', 'https://')):
@@ -495,7 +511,7 @@ def valuta_documento_con_ai(titolo, fonte, testo, allegati):
 
     CRITERI DI AMMISSIONE (SE NON RIENTRA QUI, RISPONDI {{"pertinente": false}}):
     1. TEMI AMMESSI:
-       - Efficienza energetica (inclusa efficienza energetica nei processi produttivi / industriali).
+       - Efficienza energetica (inclusa efficienza energetica nei processi produttivi / industriali, diagnosi energetiche D.Lgs. 102/14, Portale Audit102 ENEA, energivori e gasivori).
        - Transizione energetica (Transizione 5.0, CER).
        - BESS (sistemi di accumulo elettrochimico / batterie).
        - Fotovoltaico e Pompe di calore.
@@ -514,7 +530,7 @@ def valuta_documento_con_ai(titolo, fonte, testo, allegati):
 
     Smistamento target:
     - Se bando/incentivo solo per PRIVATI o FAMIGLIE (no imprese): compila SOLO "INSTALLATORI" e "PROFESSIONISTI".
-    - Se per IMPRESE / PROCESSI PRODUTTIVI / MANOVRA / CONTO TERMICO: compila "PMI", "INSTALLATORI", "PROFESSIONISTI".
+    - Se per IMPRESE / PROCESSI PRODUTTIVI / DIAGNOSI ENERGETICHE / MANOVRA / CONTO TERMICO: compila "PMI", "INSTALLATORI", "PROFESSIONISTI".
     - Se specificatamente per PA (escluso infrastrutture pubbliche): compila "ENTI".
 
     Struttura JSON richiesta:
@@ -524,9 +540,9 @@ def valuta_documento_con_ai(titolo, fonte, testo, allegati):
       "titolo_efficace": "TITOLO BREVE IN MAIUSCOLO CON TEMA E VANTAGGIO",
       "schede": {{
         "PMI": {{
-          "sintesi_vantaggio": "Cosa prevede l'incentivo o la norma in modo chiaro",
+          "sintesi_vantaggio": "Cosa prevede l'incentivo, l'obbligo o la norma in modo chiaro",
           "esempio_rientro": "Impatto economico stimato o risparmio sui costi energetici",
-          "chi_accede_in_chiaro": "Chi può accedere (imprese, processi produttivi, famiglie, ecc.)",
+          "chi_accede_in_chiaro": "Chi può accedere o chi è obbligato (imprese, energivori, processi produttivi, famiglie, ecc.)",
           "come_funziona_sportello": "Modalità di accesso e scadenza",
           "cosa_fare_ora": "Passo pratico da fare subito"
         }},
@@ -617,7 +633,7 @@ def inoltra_a_canali(dati, url_fonte, fonte_originale):
             f"{s.get('sintesi_vantaggio')}\n\n"
             f"📈 *Impatto economico & ROI:*\n"
             f"{s.get('esempio_rientro')}\n\n"
-            f"🏭 *Chi può accedere:*\n"
+            f"🏭 *Chi riguarda:*\n"
             f"{s.get('chi_accede_in_chiaro')}\n\n"
             f"⏱ *Modalità & Scadenza:*\n"
             f"{s.get('come_funziona_sportello')}\n\n"
@@ -746,23 +762,30 @@ def inoltra_a_canali(dati, url_fonte, fonte_originale):
         invia_telegram(CANALI["ENTI"], msg_enti, reply_markup=tastiera_enti)
 
 # -------------------------------------------------------------
-# AVVIO OPERATIVO CONTROLLATO
+# AVVIO OPERATIVO CONTROLLATO (08:30 E 17:00)
 # -------------------------------------------------------------
 def avvia_agente():
-    ora_attuale = datetime.now().strftime("%H:%M")
-    print(f"=== AVVIO MONITORAGGIO MIRATO ENERTEKNO ({ora_attuale}) ===")
+    ora_italiana_dt = datetime.utcnow() + timedelta(hours=1)
+    ora_attuale = ora_italiana_dt.strftime("%H:%M")
+    print(f"=== AVVIO MONITORAGGIO MIRATO ENERTEKNO ({ora_attuale} CET) ===")
 
     if not GEMINI_API_KEY:
         print("❌ ERRORE: GEMINI_API_KEY assente.")
         return
 
     init_db()
+
+    # Controllo anti-invio notturno in caso di ritardi dei server GitHub Actions
+    if ora_italiana_dt.hour < 8 or ora_italiana_dt.hour >= 19:
+        print(f"🛑 Fuori fascia oraria consentita ({ora_attuale} CET). Nessun invio effettuato.")
+        return
+
     elabora_comandi_telegram_in_arrivo()
 
     inviate_oggi = notifiche_inviate_oggi()
     print(f"Notifiche già inviate oggi: {inviate_oggi}/{MAX_NOTIFICHE_GIORNALIERE}")
     if inviate_oggi >= MAX_NOTIFICHE_GIORNALIERE:
-        print("🛑 Raggiunto il limite massimo giornaliero di 3 notifiche. Nessun altro invio oggi.")
+        print(f"🛑 Raggiunto il limite massimo giornaliero di {MAX_NOTIFICHE_GIORNALIERE} notifiche. Nessun altro invio oggi.")
         return
 
     voci = estrai_novita_fonti()
@@ -771,7 +794,7 @@ def avvia_agente():
     conteggio_inviati_sessione = 0
     chiamate_ai_effettuate = 0
     MAX_CHIAMATE_AI = 6
-    TARGET_INVII_FASCIA = 1  # Al massimo 1 news per fascia oraria (08:30 / 12:00 / 17:30)
+    TARGET_INVII_FASCIA = 1  # Al massimo 1 news per fascia oraria (08:30 / 17:00)
 
     for idx, voce in enumerate(voci, start=1):
         if conteggio_inviati_sessione >= TARGET_INVII_FASCIA or chiamate_ai_effettuate >= MAX_CHIAMATE_AI:
@@ -784,11 +807,13 @@ def avvia_agente():
             continue
 
         testo, allegati = analizza_pagina(voce["link"])
-        if len(testo) < 80:
+        is_pdf_diretto = (testo == "DOCUMENTO PDF DIRETTO SCARICATO DALLA FONTE UFFICIALE")
+
+        if not is_pdf_diretto and len(testo) < 80:
             registra_elemento(id_elemento, tipologia='scartato')
             continue
 
-        if not ha_attinenza_stretta(voce["titolo"], testo):
+        if not is_pdf_diretto and not ha_attinenza_stretta(voce["titolo"], testo):
             print(f"[{idx:02d}/{len(voci)}] [SCARTATO FUORI TARGET] {titolo_sintetico}...")
             registra_elemento(id_elemento, tipologia='scartato')
             continue
