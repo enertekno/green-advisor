@@ -2,6 +2,7 @@ import os
 import re
 import time
 import json
+import hashlib
 import sqlite3
 import random
 import requests
@@ -13,10 +14,13 @@ from google.genai import types
 from datetime import datetime, timedelta
 
 # -------------------------------------------------------------
-# CONFIGURAZIONE CANALI E CONTATTI
+# CONFIGURAZIONE CANALI, LINKEDIN E CONTATTI
 # -------------------------------------------------------------
 TELEGRAM_BOT_TOKEN = "8670220988:AAER5AkunwXHyqxZIWEUluxm5iAJgEgClog"
 WHATSAPP_NUMERO = "393517591236"
+
+# ID Telegram personale per ricevere gli alert di rinnovo token LinkedIn (opzionale se usi il Secret)
+ADMIN_TELEGRAM_ID = os.getenv("ADMIN_TELEGRAM_ID", "")
 
 CANALI = {
     "PMI_ENERTEKNO": "-1004401878723",          # Canale Diretto Enertekno
@@ -27,6 +31,7 @@ CANALI = {
 }
 
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
+LINKEDIN_ACCESS_TOKEN = os.getenv("LINKEDIN_ACCESS_TOKEN")
 
 MODELLI_DISPONIBILI = [
     "gemini-2.5-flash",
@@ -35,9 +40,10 @@ MODELLI_DISPONIBILI = [
 ]
 
 MAX_NOTIFICHE_GIORNALIERE = 2  # 1 alle 08:30 e 1 alle 17:00
+LINKEDIN_TOKEN_DURATA_GG = 60
 
 # -------------------------------------------------------------
-# PRE-FILTRI TEMATICI STRETTI & BLACKLIST INFRASTRUTTURE
+# PRE-FILTRI TEMATICI STRETTI (ENERGIA, MANOVRA, CYBERSECURITY)
 # -------------------------------------------------------------
 PAROLE_CORE_ENERGIA = [
     "efficienza energetica", "transizione energetica", "bess",
@@ -50,6 +56,14 @@ PAROLE_CORE_ENERGIA = [
     "energivor", "gasivor", "iso 50001"
 ]
 
+PAROLE_CORE_CYBERSECURITY = [
+    "cybersecurity", "cyber security", "sicurezza informatica", "nis2",
+    "nis 2", "cybersicurezza", "acn", "agenzia per la cybersicurezza",
+    "ransomware", "data breach", "iso 27001", "iso/iec 27001",
+    "resilienza operativa", "dora", "sicurezza delle reti",
+    "protezione dei dati aziendali", "audit informatico", "vulnerability"
+]
+
 PAROLE_CONTESTO_NORMATIVO = [
     "bando", "incentiv", "fondo perduto", "credito d'imposta", "pnrr",
     "agevolaz", "contribut", "finanziament", "avviso", "decreto",
@@ -57,7 +71,7 @@ PAROLE_CONTESTO_NORMATIVO = [
     "circolare", "regole operative", "portaltermico", "gse", "enea",
     "arera", "norma cei", "norma uni", "delibera", "dgr", "scadenza",
     "fondi", "piattaforma", "mase", "mimit", "impianti", "linee guida",
-    "istruzioni operative", "obbligo"
+    "istruzioni operative", "obbligo", "adeguamento", "sanzion"
 ]
 
 PAROLE_ESCLUSIONE = [
@@ -65,7 +79,7 @@ PAROLE_ESCLUSIONE = [
     "porto", "aeroporto", "trasporto pubblico", "metropolitana", "ciclovia",
     "fogna", "fognatur", "acquedotto", "dissesto idrogeologico", "lavori stradali",
     "asfaltatura", "rotatoria", "galleria", "viabilità", "edilizia scolastica",
-    "marchi+", "disegni+", "brevetti+", "startup innovativa", "voucher connettività",
+    "marchi+", "disegni+", "brevetti+", "startup innovativa",
     "borse di studio", "concorso pubblico", "assunzione", "graduatoria personale"
 ]
 
@@ -186,7 +200,7 @@ def cerca_archivio(query_testo, limite=2):
     conn.close()
     return risultati
 
-def leggi_stato_bot(chiave, default="0"):
+def leggi_stato_bot(chiave, default=""):
     conn = sqlite3.connect("storico.db")
     c = conn.cursor()
     c.execute("SELECT valore FROM stato_bot WHERE chiave = ?", (chiave,))
@@ -200,6 +214,153 @@ def scrivi_stato_bot(chiave, valore):
     c.execute("INSERT OR REPLACE INTO stato_bot (chiave, valore) VALUES (?, ?)", (chiave, str(valore)))
     conn.commit()
     conn.close()
+
+# -------------------------------------------------------------
+# MONITORAGGIO SCADENZA TOKEN LINKEDIN (60 GIORNI) + ALERT TELEGRAM
+# -------------------------------------------------------------
+def invia_alert_rinnovo_linkedin(motivo_alert, urgente=False):
+    destinatario = ADMIN_TELEGRAM_ID.strip() or leggi_stato_bot("admin_chat_id_rilevato", "")
+    if not destinatario:
+        print(f"    ⚠️ [ALERT LINKEDIN] {motivo_alert} (Imposta ADMIN_TELEGRAM_ID per riceverlo su Telegram)")
+        return
+
+    oggi_str = datetime.now().strftime("%Y-%m-%d")
+    chiave_alert = f"alert_linkedin_{oggi_str}_{'urgente' if urgente else 'avviso'}"
+    if elemento_gia_notificato(chiave_alert):
+        return
+
+    prefisso = "🚨 *AZIONE URGENTE RICHIESTA*" if urgente else "⏰ *PROMEMORIA MANUTENZIONE BOT*"
+    msg = (
+        f"{prefisso}\n\n"
+        f"🔑 *Rinnovo Token LinkedIn API*\n"
+        f"{motivo_alert}\n\n"
+        f"📋 *Come rinnovarlo in 60 secondi:*\n"
+        f"1. Apri il generatore OAuth LinkedIn dal pulsante qui sotto.\n"
+        f"2. Seleziona l'app, spunta `openid`, `profile`, `w_member_social` e clicca *Request access token*.\n"
+        f"3. Copia il nuovo token e aggiornalo su GitHub in:\n"
+        f"`Settings -> Secrets and variables -> Actions -> LINKEDIN_ACCESS_TOKEN`."
+    )
+    tastiera = {
+        "inline_keyboard": [
+            [{"text": "🔑 Genera Nuovo Token LinkedIn", "url": "https://www.linkedin.com/developers/tools/oauth/token-generator"}],
+            [{"text": "⚙️ Apri Secrets GitHub", "url": "https://github.com/enertekno/green-advisor/settings/secrets/actions"}]
+        ]
+    }
+    invia_telegram(destinatario, msg, reply_markup=tastiera)
+    registra_elemento(chiave_alert, tipologia='alert_sistema')
+
+def verifica_scadenza_token_linkedin():
+    if not LINKEDIN_ACCESS_TOKEN:
+        return
+
+    token = str(LINKEDIN_ACCESS_TOKEN).strip()
+    impronta_attuale = hashlib.sha256(token.encode()).hexdigest()[:16]
+    impronta_salvata = leggi_stato_bot("linkedin_token_hash", "")
+    data_attivazione_str = leggi_stato_bot("linkedin_token_data", "")
+
+    oggi = datetime.now()
+
+    # Se il token è nuovo o è stato appena aggiornato nei Secrets, azzera il contatore dei 60 giorni
+    if impronta_attuale != impronta_salvata or not data_attivazione_str:
+        scrivi_stato_bot("linkedin_token_hash", impronta_attuale)
+        scrivi_stato_bot("linkedin_token_data", oggi.strftime("%Y-%m-%d"))
+        print("  [LinkedIn Monitor] Nuovo token rilevato: timer scadenza 60 giorni avviato da oggi.")
+        return
+
+    try:
+        data_attivazione = datetime.strptime(data_attivazione_str, "%Y-%m-%d")
+        giorni_trascorsi = (oggi - data_attivazione).days
+        giorni_rimanenti = LINKEDIN_TOKEN_DURATA_GG - giorni_trascorsi
+        print(f"  [LinkedIn Monitor] Stato token: {giorni_trascorsi}/{LINKEDIN_TOKEN_DURATA_GG} giorni trascorsi (rimangono {giorni_rimanenti} gg).")
+
+        if giorni_rimanenti <= 0:
+            invia_alert_rinnovo_linkedin(
+                f"Il tuo token LinkedIn ha raggiunto i *60 giorni* ed è scaduto. I post automatici sul tuo profilo sono fermi finché non lo aggiorni.",
+                urgente=True
+            )
+        elif giorni_rimanenti in (7, 5, 2, 1):
+            invia_alert_rinnovo_linkedin(
+                f"Il tuo token LinkedIn scadrà tra *{giorni_rimanenti} giorni* (attivato il {data_attivazione_str}). Rinnovalo ora per non interrompere la pubblicazione automatica.",
+                urgente=(giorni_rimanenti <= 2)
+            )
+    except Exception:
+        pass
+
+# -------------------------------------------------------------
+# PUBBLICAZIONE SU LINKEDIN (PROFILO PERSONALE - API REST 202611)
+# -------------------------------------------------------------
+def escape_little_text_linkedin(testo):
+    """Escapa i caratteri riservati dal formato Little Text di LinkedIn Posts API."""
+    # Rimuove prima eventuali doppi asterischi Markdown generati per errore
+    testo = testo.replace("**", "").replace("*", "")
+    caratteri_riservati = r'([\\|{}\[\]()<>#~_])'
+    return re.sub(caratteri_riservati, r'\\\1', testo)
+
+def pubblica_su_linkedin(testo_post, url_fonte=""):
+    if not LINKEDIN_ACCESS_TOKEN:
+        print("    [LinkedIn] Token assente: pubblicazione saltata.")
+        return
+
+    token = str(LINKEDIN_ACCESS_TOKEN).strip()
+    headers_base = {
+        "Authorization": f"Bearer {token}",
+        "X-Restli-Protocol-Version": "2.0.0",
+        "Content-Type": "application/json"
+    }
+
+    try:
+        r_me = requests.get("https://api.linkedin.com/v2/userinfo", headers=headers_base, timeout=10)
+        if r_me.status_code != 200:
+            print(f"    ⚠️ [LinkedIn Auth Errore {r_me.status_code}]: {r_me.text[:160]}")
+            if r_me.status_code in (401, 403) or "REVOKED" in r_me.text.upper() or "EXPIRED" in r_me.text.upper():
+                invia_alert_rinnovo_linkedin(
+                    f"LinkedIn ha rifiutato il token di accesso (Errore {r_me.status_code}: token scaduto o revocato).",
+                    urgente=True
+                )
+            return
+
+        person_id = r_me.json().get("sub")
+        if not person_id:
+            print("    ⚠️ [LinkedIn] Impossibile recuperare person_id dal profilo.")
+            return
+
+        author_urn = f"urn:li:person:{person_id}"
+
+        testo_formattato = escape_little_text_linkedin(testo_post.strip())
+        if url_fonte and url_fonte.startswith("http") and url_fonte not in testo_post:
+            url_escaped = escape_little_text_linkedin(url_fonte)
+            testo_formattato += f"\n\n🔗 Approfondimento e fonte ufficiale: {url_escaped}"
+
+        headers_post = dict(headers_base)
+        headers_post["Linkedin-Version"] = "202611"
+
+        payload = {
+            "author": author_urn,
+            "commentary": testo_formattato[:2900],
+            "visibility": "PUBLIC",
+            "distribution": {
+                "feedDistribution": "MAIN_FEED",
+                "targetEntities": [],
+                "thirdPartyDistributionChannels": []
+            },
+            "lifecycleState": "PUBLISHED",
+            "isReshareDisabledByAuthor": False
+        }
+
+        r_post = requests.post("https://api.linkedin.com/rest/posts", headers=headers_post, json=payload, timeout=15)
+        if r_post.status_code in (200, 201):
+            post_id = r_post.headers.get("x-restli-id", "OK")
+            print(f"    ✅ [LinkedIn OK] Post pubblicato sul profilo personale (ID: {post_id})")
+        else:
+            print(f"    ❌ [LinkedIn Errore {r_post.status_code}]: {r_post.text[:220]}")
+            if r_post.status_code in (401, 403):
+                invia_alert_rinnovo_linkedin(
+                    f"Errore di autorizzazione durante la pubblicazione su LinkedIn ({r_post.status_code}). Verifica o rinnova il token.",
+                    urgente=True
+                )
+
+    except Exception as e:
+        print(f"    ❌ [LinkedIn Eccezione]: {e}")
 
 # -------------------------------------------------------------
 # TRASMISSIONE TELEGRAM CON VALIDAZIONE LINK E DIAGNOSTICA
@@ -249,7 +410,7 @@ def invia_telegram(chat_id, testo, reply_markup=None):
 # -------------------------------------------------------------
 def elabora_comandi_telegram_in_arrivo():
     token = str(TELEGRAM_BOT_TOKEN).strip()
-    last_update_id = int(leggi_stato_bot("last_telegram_update_id", "0"))
+    last_update_id = int(leggi_stato_bot("last_telegram_update_id", "0") or "0")
     url = f"https://api.telegram.org/bot{token}/getUpdates?offset={last_update_id + 1}&timeout=5"
 
     try:
@@ -270,18 +431,33 @@ def elabora_comandi_telegram_in_arrivo():
             msg = upd.get("message", {})
             testo = msg.get("text", "").strip()
             chat_id = msg.get("chat", {}).get("id")
+            chat_type = msg.get("chat", {}).get("type", "")
             if not testo or not chat_id:
                 continue
+
+            # Memorizza automaticamente l'ID della chat privata se l'admin scrive al bot
+            if chat_type == "private":
+                scrivi_stato_bot("admin_chat_id_rilevato", str(chat_id))
 
             if testo.startswith("/start") or testo.startswith("/help"):
                 guida = (
                     "⚡ *DESK ENERGETICO ENERTEKNO & OBIETTIVO AMBIENTE*\n\n"
                     "Comandi disponibili:\n"
-                    "🔍 `/cerca <parola>` : cerca bandi e misure archiviate (es. `/cerca bess`, `/cerca diagnosi`)\n"
+                    "🔍 `/cerca <parola>` : cerca bandi e misure archiviate (es. `/cerca bess`, `/cerca nis2`)\n"
                     "🔧 `/contotermico` : checklist procedure e adempimenti Conto Termico 3.0 per installatori\n"
+                    "🔑 `/statolinkedin` : verifica i giorni rimanenti prima della scadenza del token LinkedIn\n"
                     "📞 `/contatti` : recapiti diretti per consulenza su pratiche GSE/ENEA e diagnosi"
                 )
                 invia_telegram(chat_id, guida)
+
+            elif testo.startswith("/statolinkedin"):
+                data_att = leggi_stato_bot("linkedin_token_data", "")
+                if not LINKEDIN_ACCESS_TOKEN or not data_att:
+                    invia_telegram(chat_id, "⚠️ Nessun token LinkedIn attivo configurato.")
+                else:
+                    gg = (datetime.now() - datetime.strptime(data_att, "%Y-%m-%d")).days
+                    rim = max(0, LINKEDIN_TOKEN_DURATA_GG - gg)
+                    invia_telegram(chat_id, f"🔑 *Stato Token LinkedIn:*\nAttivato il `{data_att}`.\nGiorni rimanenti prima del rinnovo: *{rim} giorni*.")
 
             elif testo.startswith("/cerca"):
                 termine = testo.replace("/cerca", "").strip()
@@ -324,7 +500,7 @@ def elabora_comandi_telegram_in_arrivo():
         pass
 
 # -------------------------------------------------------------
-# PRE-FILTRO LOCALE STRETTO
+# PRE-FILTRO LOCALE STRETTO (ENERGIA, MANOVRA, CYBERSECURITY)
 # -------------------------------------------------------------
 def ha_attinenza_stretta(titolo, testo):
     contenuto = (titolo + " " + testo).lower()
@@ -332,34 +508,38 @@ def ha_attinenza_stretta(titolo, testo):
     if any(esclusa in contenuto for esclusa in PAROLE_ESCLUSIONE):
         return False
 
-    ha_tema_core = any(core in contenuto for core in PAROLE_CORE_ENERGIA)
-    if not ha_tema_core:
+    ha_energia = any(core in contenuto for core in PAROLE_CORE_ENERGIA)
+    ha_cyber = any(cyb in contenuto for cyb in PAROLE_CORE_CYBERSECURITY)
+
+    if not (ha_energia or ha_cyber):
         return False
 
     ha_contesto = any(ctx in contenuto for ctx in PAROLE_CONTESTO_NORMATIVO)
     return ha_contesto
 
 # -------------------------------------------------------------
-# RACCOLTA FONTI MAPPATE (ESTESA A DECRETI MASE & PORTALE ENEA)
+# RACCOLTA FONTI MAPPATE (ENERGIA, DECRETI MASE, ENEA, ACN CYBER)
 # -------------------------------------------------------------
 def estrai_novita_fonti():
     novita_prioritarie = []
     novita_secondarie = []
 
     siti_prioritari = [
-        # Sezioni Decreti & Bandi MASE
+        # Decreti & Bandi MASE
         {"url": "https://www.mase.gov.it/bandi", "fonte": "MASE - Bandi & Avvisi"},
         {"url": "https://www.mase.gov.it/decreti", "fonte": "MASE - Decreti Ministeriali & Direttoriali"},
         {"url": "https://www.mase.gov.it/comunicati", "fonte": "MASE - Sala Stampa"},
-        # Sezioni ENEA Diagnosi Energetiche & Efficienza
+        # ENEA Diagnosi & Detrazioni
         {"url": "https://www.efficienzaenergetica.enea.it/per-le-imprese/diagnosi-energetiche.html", "fonte": "ENEA - Diagnosi Energetiche & Audit102"},
         {"url": "https://www.efficienzaenergetica.enea.it/detrazioni-fiscali.html", "fonte": "ENEA - Detrazioni & Ecobonus"},
         # GSE, MIMIT, ARERA
         {"url": "https://www.gse.it/servizi-per-te/efficienza-energetica/conto-termico", "fonte": "GSE - Conto Termico"},
         {"url": "https://www.gse.it/servizi-per-te/attuazione-misure-pnrr/transizione-5-0", "fonte": "GSE - Transizione 5.0"},
         {"url": "https://www.gse.it/media/avvisi", "fonte": "GSE - Avvisi & Regole Operative"},
-        {"url": "https://www.mimit.gov.it/it/notizie-stampa", "fonte": "MIMIT - Incentivi & Transizione Imprese"},
+        {"url": "https://www.mimit.gov.it/it/notizie-stampa", "fonte": "MIMIT - Incentivi, Transizione & Digitale"},
         {"url": "https://www.arera.it/atti-e-provvedimenti/delibere", "fonte": "ARERA - Normativa Tecnica & Reti"},
+        # ACN (Agenzia per la Cybersicurezza Nazionale - NIS2 e bandi)
+        {"url": "https://www.acn.gov.it/portale/notizie", "fonte": "ACN - Cybersicurezza & NIS2"},
         # Aggregatori & Presidi Territoriali
         {"url": "https://www.incentivi.gov.it/it/catalogo", "fonte": "Incentivi.gov.it - Catalogo Nazionale"},
         {"url": "https://www.unioncamere.gov.it/comunicazione/primo-piano", "fonte": "Unioncamere - Bandi Voucher CCIAA"},
@@ -392,7 +572,8 @@ def estrai_novita_fonti():
                     'accumulo', 'batterie', 'transizione 5.0', 'cer', 'diagnosi energetica',
                     'diagnosi', 'audit102', 'energivor', 'gasivor', 'linee guida',
                     'decreto direttoriale', 'decreto ministeriale', 'legge di bilancio',
-                    'manovra', 'bando', 'contribut', 'voucher', 'incentiv', 'dd_dee'
+                    'manovra', 'bando', 'contribut', 'voucher', 'incentiv', 'dd_dee',
+                    'cybersecurity', 'cybersicurezza', 'nis2', 'sicurezza informatica', 'iso 27001'
                 ]):
                     if href.startswith('/'):
                         href = urljoin(sito['url'], href)
@@ -486,7 +667,7 @@ def analizza_pagina(url):
         return "", []
 
 # -------------------------------------------------------------
-# PULIZIA JSON E VALUTAZIONE AI CON API v1beta
+# PULIZIA JSON E VALUTAZIONE AI (TELEGRAM + POST LINKEDIN)
 # -------------------------------------------------------------
 def pulisci_e_carica_json(testo_grezzo):
     testo_pulito = testo_grezzo.strip()
@@ -500,7 +681,7 @@ def valuta_documento_con_ai(titolo, fonte, testo, allegati):
 
     prompt = f"""
     Sei il Direttore Tecnico e Commerciale di Enertekno e Obiettivo Ambiente.
-    Devi filtrare le notizie e tradurre quelle rilevanti in schede chiare e dirette.
+    Devi filtrare le notizie e tradurre quelle rilevanti in schede chiare per Telegram e in un post professionale per il tuo profilo personale LinkedIn rivolto ai potenziali clienti di Enertekno (imprenditori, energy manager, IT manager, aziende manifatturiere e del terziario).
     RISPONDI ESCLUSIVAMENTE CON UN OGGETTO JSON VALIDO, senza testo introduttivo né commenti.
 
     Fonte: {fonte}
@@ -517,32 +698,41 @@ def valuta_documento_con_ai(titolo, fonte, testo, allegati):
        - Fotovoltaico e Pompe di calore.
        - Conto Termico (2.0 / 3.0) e relative procedure/adempimenti GSE.
        - Bandi, incentivi e normative tecniche di riferimento (CEI, UNI, GSE, ENEA, ARERA).
-       - Legge di Bilancio / Manovra: SOLO nella parte dedicata agli aiuti/detrazioni/incentivi alle imprese e ai cittadini/famiglie in materia di efficienza energetica, transizione energetica, pompe di calore, fotovoltaico, BESS.
+       - Legge di Bilancio / Manovra: nella parte dedicata agli aiuti/detrazioni/incentivi alle imprese e ai cittadini/famiglie in materia di efficienza energetica, transizione energetica, pompe di calore, fotovoltaico, BESS.
+       - Cybersecurity & Sicurezza Informatica aziendale (Direttiva NIS2, adempimenti ACN, certificazioni ISO 27001, bandi/voucher per la sicurezza informatica e digitalizzazione sicura delle PMI).
     2. ESCLUSIONE ASSOLUTA (pertinente: false):
        - Infrastrutture pubbliche (strade, ponti, ferrovie, porti, aeroporti, dighe, acquedotti, trasporto pubblico, lavori stradali).
-       - Cronaca o geopolitica priva di impatti su impianti, norme tecniche o agevolazioni.
+       - Cronaca o geopolitica priva di impatti su impianti, norme tecniche, cybersecurity aziendale o agevolazioni.
 
-    REGOLE DI STILE E CANALE INSTALLATORI:
+    REGOLE DI STILE E CANALI:
     - Linguaggio chiaro, zero burocratese.
     - Se è una bozza di Legge di Bilancio / DDL non ancora approvato in via definitiva, imposta categoria = "ANTICIPAZIONE_MANOVRA".
-    - SPECIFICO PER IL CANALE "INSTALLATORI":
-      Focus massimo su procedure, vincoli tecnici e adempimenti pratici (es. Portaltermico GSE, 60 giorni fine lavori, catalogo apparecchi, obbligo abbinamento FV+BESS a pompa di calore nel Conto Termico 3.0, diagnosi/APE, pratiche ENEA) formulati per spingere l'installatore a chiedere consulenza tecnica a Enertekno.
+    - SPECIFICO PER "POST_LINKEDIN":
+      Scrivi un post in prima persona professionale (120-200 parole) per il profilo LinkedIn del referente Enertekno, pensato per generare contatti e richieste di consulenza da parte di potenziali clienti aziendali:
+      * Copre bandi, incentivi, novità Legge di Bilancio sulla transizione energetica, efficienza nei processi produttivi, BESS/FV/PdC e novità/bandi di Cybersecurity (es. NIS2, ISO 27001, bandi sicurezza IT).
+      * Hook iniziale incisivo sul risparmio economico, sull'opportunità fiscale/bando o sulla tutela normativa dell'azienda.
+      * 3 punti elenco concreti (usando simboli come 🔹 o ✅, MAI asterischi Markdown) con vantaggi economici, requisiti e scadenze.
+      * Chiusura autorevole che posiziona Enertekno come partner tecnico per analisi, progettazione, sicurezza e gestione pratiche/bandi, con invito a commentare o scrivere in DM.
+      * 4-5 hashtag pertinenti in fondo (#EfficienzaEnergetica #TransizioneEnergetica #BandiImprese #Cybersecurity #Enertekno).
+      * Se la notizia riguarda SOLO privati/condomini senza impatto per aziende B2B, lascia "POST_LINKEDIN" vuoto ("").
 
-    Smistamento target:
+    Smistamento target Telegram:
     - Se bando/incentivo solo per PRIVATI o FAMIGLIE (no imprese): compila SOLO "INSTALLATORI" e "PROFESSIONISTI".
+    - Se riguarda CYBERSECURITY / NIS2 per aziende: compila "PMI" e "PROFESSIONISTI".
     - Se per IMPRESE / PROCESSI PRODUTTIVI / DIAGNOSI ENERGETICHE / MANOVRA / CONTO TERMICO: compila "PMI", "INSTALLATORI", "PROFESSIONISTI".
     - Se specificatamente per PA (escluso infrastrutture pubbliche): compila "ENTI".
 
     Struttura JSON richiesta:
     {{
       "pertinente": true,
-      "categoria": "ANTICIPAZIONE_MANOVRA" oppure "INCENTIVO_IMPRESE" oppure "INCENTIVO_PRIVATI_FAMIGLIE" oppure "PROCEDURA_CONTO_TERMICO_NORMATIVA",
+      "categoria": "ANTICIPAZIONE_MANOVRA" oppure "INCENTIVO_IMPRESE" oppure "INCENTIVO_PRIVATI_FAMIGLIE" oppure "PROCEDURA_CONTO_TERMICO_NORMATIVA" oppure "CYBERSECURITY_IMPRESE",
       "titolo_efficace": "TITOLO BREVE IN MAIUSCOLO CON TEMA E VANTAGGIO",
+      "POST_LINKEDIN": "Testo completo del post LinkedIn senza asterischi Markdown (oppure stringa vuota se solo per privati)",
       "schede": {{
         "PMI": {{
-          "sintesi_vantaggio": "Cosa prevede l'incentivo, l'obbligo o la norma in modo chiaro",
-          "esempio_rientro": "Impatto economico stimato o risparmio sui costi energetici",
-          "chi_accede_in_chiaro": "Chi può accedere o chi è obbligato (imprese, energivori, processi produttivi, famiglie, ecc.)",
+          "sintesi_vantaggio": "Cosa prevede l'incentivo, il bando, l'obbligo (energia o cybersecurity) o la norma in modo chiaro",
+          "esempio_rientro": "Impatto economico stimato, contributo ottenibile o rischio evitato",
+          "chi_accede_in_chiaro": "Chi può accedere o chi è obbligato (PMI, energivori, soggetti NIS2, processi produttivi, ecc.)",
           "come_funziona_sportello": "Modalità di accesso e scadenza",
           "cosa_fare_ora": "Passo pratico da fare subito"
         }},
@@ -553,9 +743,9 @@ def valuta_documento_con_ai(titolo, fonte, testo, allegati):
           "scadenza": "Termini operativi"
         }},
         "PROFESSIONISTI": {{
-          "quadro_normativo": "Riferimento normativo tecnico (Decreto, Regole GSE, Delibera ARERA, Norma CEI/UNI)",
-          "perizie_asseverazioni": "Requisiti di diagnosi energetica, APE, asseverazioni e calcolo risparmi",
-          "cumulo_incentivi": "Regole di cumulabilità o incompatibilità",
+          "quadro_normativo": "Riferimento normativo tecnico (Decreto, Regole GSE, Delibera ARERA, Direttiva NIS2, Norma CEI/UNI/ISO)",
+          "perizie_asseverazioni": "Requisiti di diagnosi energetica, APE, audit o asseverazioni",
+          "cumulo_incentivi": "Regole di cumulabilità o obblighi",
           "scadenza": "Scadenze"
         }},
         "ENTI": {{
@@ -601,13 +791,14 @@ def valuta_documento_con_ai(titolo, fonte, testo, allegati):
     return {"pertinente": False, "_errore_tecnico": True}
 
 # -------------------------------------------------------------
-# DISPATCH CANALI TELEGRAM
+# DISPATCH CANALI TELEGRAM + PROFILO PERSONALE LINKEDIN
 # -------------------------------------------------------------
 def inoltra_a_canali(dati, url_fonte, fonte_originale):
     schede = dati.get("schede", {})
     categoria = dati.get("categoria", "INCENTIVO_IMPRESE")
     titolo_box = dati.get("titolo_efficace", "AGGIORNAMENTO EFFICIENZA ENERGETICA").upper()
     allegati = [d for d in dati.get("documenti_utili", []) if d.get("url", "").startswith(("http://", "https://"))]
+    post_linkedin = dati.get("POST_LINKEDIN", "").strip()
 
     allegati_str = ""
     if allegati:
@@ -622,16 +813,26 @@ def inoltra_a_canali(dati, url_fonte, fonte_originale):
             "_Misura inserita nella manovra in discussione: attendere l'approvazione definitiva prima di avviare i lavori._\n\n"
         )
 
+    # 0. PUBBLICAZIONE SU LINKEDIN (PROFILO PERSONALE PER POTENZIALI CLIENTI ENERTEKNO)
+    if post_linkedin and "PMI" in schede:
+        if categoria == "ANTICIPAZIONE_MANOVRA":
+            post_linkedin = (
+                "⚠️ AGGIORNAMENTO MANOVRA (MISURA IN DISCUSSIONE - NON ANCORA DEFINITIVA)\n\n"
+                + post_linkedin
+            )
+        pubblica_su_linkedin(post_linkedin, url_fonte)
+
     # 1A. CANALE DIRETTO ENERTEKNO - PMI & PROCESSI PRODUTTIVI
     if "PMI" in schede and CANALI.get("PMI_ENERTEKNO"):
         s = schede["PMI"]
+        hashtag_ek = "#Enertekno #Cybersecurity #NIS2 #BandiImprese" if categoria == "CYBERSECURITY_IMPRESE" else "#Enertekno #EfficienzaEnergetica #Fotovoltaico #BESS"
         msg_ek = (
             f"⚡ *{titolo_box}*\n"
             f"_{fonte_originale}_\n\n"
             f"{avviso_bozza}"
             f"💰 *Cosa prevede:*\n"
             f"{s.get('sintesi_vantaggio')}\n\n"
-            f"📈 *Impatto economico & ROI:*\n"
+            f"📈 *Impatto economico & Vantaggi:*\n"
             f"{s.get('esempio_rientro')}\n\n"
             f"🏭 *Chi riguarda:*\n"
             f"{s.get('chi_accede_in_chiaro')}\n\n"
@@ -640,20 +841,20 @@ def inoltra_a_canali(dati, url_fonte, fonte_originale):
             f"🎯 *Cosa fare subito:*\n"
             f"{s.get('cosa_fare_ora')}\n"
             f"{allegati_str}\n"
-            f"#Enertekno #EfficienzaEnergetica #Fotovoltaico #BESS"
+            f"{hashtag_ek}"
         )
         testo_wa_ek = quote(f"Salve Enertekno, vorrei una verifica per: {titolo_box}")
         tastiera_ek = {
             "inline_keyboard": [
-                [{"text": "💬 Richiedi Studio di Fattibilità", "url": f"[https://wa.me/](https://wa.me/){WHATSAPP_NUMERO}?text={testo_wa_ek}"}],
+                [{"text": "💬 Richiedi Valutazione al Desk Tecnico", "url": f"[https://wa.me/](https://wa.me/){WHATSAPP_NUMERO}?text={testo_wa_ek}"}],
                 [{"text": "🌐 Fonte Ufficiale", "url": url_fonte}]
             ]
         }
         invia_telegram(CANALI["PMI_ENERTEKNO"], msg_ek, reply_markup=tastiera_ek)
         salva_scheda_archivio(url_fonte + "_PMI", titolo_box, "PMI", msg_ek)
 
-    # 1B. CANALE OBIETTIVO AMBIENTE
-    if "PMI" in schede and CANALI.get("OBIETTIVO_AMBIENTE"):
+    # 1B. CANALE OBIETTIVO AMBIENTE (solo temi energetici/ambientali)
+    if "PMI" in schede and categoria != "CYBERSECURITY_IMPRESE" and CANALI.get("OBIETTIVO_AMBIENTE"):
         s = schede["PMI"]
         msg_oa = (
             f"🏢 *OBIETTIVO AMBIENTE | SPORTELLO ENERGIA*\n\n"
@@ -720,9 +921,9 @@ def inoltra_a_canali(dati, url_fonte, fonte_originale):
             f"{avviso_bozza}"
             f"⚖️ *Riferimento tecnico/normativo:*\n"
             f"{s.get('quadro_normativo')}\n\n"
-            f"📑 *Diagnosi, APE & Asseverazioni:*\n"
+            f"📑 *Diagnosi, Audit & Asseverazioni:*\n"
             f"{s.get('perizie_asseverazioni')}\n\n"
-            f"🔄 *Cumulabilità:* {s.get('cumulo_incentivi')}\n"
+            f"🔄 *Cumulabilità / Obblighi:* {s.get('cumulo_incentivi')}\n"
             f"⏳ *Scadenze:* {s.get('scadenza')}\n"
             f"{allegati_str}\n"
             f"#NormativaTecnica #DiagnosiEnergetica #Asseverazioni"
@@ -774,13 +975,13 @@ def avvia_agente():
         return
 
     init_db()
+    elabora_comandi_telegram_in_arrivo()
+    verifica_scadenza_token_linkedin()
 
     # Controllo anti-invio notturno in caso di ritardi dei server GitHub Actions
     if ora_italiana_dt.hour < 8 or ora_italiana_dt.hour >= 19:
         print(f"🛑 Fuori fascia oraria consentita ({ora_attuale} CET). Nessun invio effettuato.")
         return
-
-    elabora_comandi_telegram_in_arrivo()
 
     inviate_oggi = notifiche_inviate_oggi()
     print(f"Notifiche già inviate oggi: {inviate_oggi}/{MAX_NOTIFICHE_GIORNALIERE}")
