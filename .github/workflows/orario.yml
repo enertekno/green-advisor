@@ -2,8 +2,10 @@ name: Monitoraggio Energia e PMI
 
 on:
   schedule:
-  # Esegue dal lunedì al venerdì alle 08:00 (07:00 UTC) e alle 17:00 (16:00 UTC)
-    - cron: '0 7,16 * * 1-5'
+    # Alle 08:30 ora italiana (07:30 UTC in ora solare) - dal lunedì al venerdì
+    - cron: '30 7 * * 1-5'
+    # Alle 17:00 ora italiana (16:00 UTC in ora solare) - dal lunedì al venerdì
+    - cron: '0 16 * * 1-5'
   workflow_dispatch:
 
 # Permessi necessari per salvare lo storico nel repository
