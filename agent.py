@@ -39,7 +39,9 @@ MODELLI_DISPONIBILI = [
     "gemini-3.5-flash"
 ]
 
-MAX_NOTIFICHE_GIORNALIERE = 2  # 1 alle 08:30 e 1 alle 17:00
+MAX_NOTIFICHE_GIORNALIERE = 2       # Telegram: max 2 al giorno (08:30 e 17:00)
+MAX_POST_LINKEDIN_SETTIMANA = 3     # LinkedIn: max 3 post a settimana per massimizzare reach organica
+MIN_ORE_TRA_POST_LINKEDIN = 44      # Almeno ~2 giorni di distanza tra un post LinkedIn e il successivo
 LINKEDIN_TOKEN_DURATA_GG = 60
 
 # -------------------------------------------------------------
@@ -177,6 +179,41 @@ def notifiche_inviate_oggi():
     conn.close()
     return conteggio
 
+def post_linkedin_ultimi_7_giorni():
+    conn = sqlite3.connect("storico.db")
+    c = conn.cursor()
+    sette_giorni_fa = (datetime.now() - timedelta(days=7)).strftime('%Y-%m-%d %H:%M:%S')
+    c.execute("""
+        SELECT COUNT(*) FROM elementi_notificati 
+        WHERE data_inserimento >= ? 
+          AND tipologia = 'post_linkedin'
+    """, (sette_giorni_fa,))
+    conteggio = c.fetchone()[0]
+    conn.close()
+    return conteggio
+
+def puo_pubblicare_su_linkedin():
+    """Verifica il limite settimanale (max 3/settimana) e la distanza minima (44 ore)."""
+    if not LINKEDIN_ACCESS_TOKEN:
+        return False, "Token LinkedIn non configurato"
+
+    post_7gg = post_linkedin_ultimi_7_giorni()
+    if post_7gg >= MAX_POST_LINKEDIN_SETTIMANA:
+        return False, f"Limite settimanale raggiunto ({post_7gg}/{MAX_POST_LINKEDIN_SETTIMANA} post negli ultimi 7 giorni)"
+
+    ultimo_ts_str = leggi_stato_bot("linkedin_ultimo_post_ts", "")
+    if ultimo_ts_str:
+        try:
+            ultimo_dt = datetime.strptime(ultimo_ts_str, "%Y-%m-%d %H:%M:%S")
+            ore_trascorse = (datetime.now() - ultimo_dt).total_seconds() / 3600.0
+            if ore_trascorse < MIN_ORE_TRA_POST_LINKEDIN:
+                ore_mancanti = round(MIN_ORE_TRA_POST_LINKEDIN - ore_trascorse, 1)
+                return False, f"Pausa algoritmica attiva (mancano {ore_mancanti}h al prossimo slot LinkedIn)"
+        except Exception:
+            pass
+
+    return True, "OK"
+
 def salva_scheda_archivio(id_scheda, titolo, target, testo_scheda):
     conn = sqlite3.connect("storico.db")
     c = conn.cursor()
@@ -260,7 +297,6 @@ def verifica_scadenza_token_linkedin():
 
     oggi = datetime.now()
 
-    # Se il token è nuovo o è stato appena aggiornato nei Secrets, azzera il contatore dei 60 giorni
     if impronta_attuale != impronta_salvata or not data_attivazione_str:
         scrivi_stato_bot("linkedin_token_hash", impronta_attuale)
         scrivi_stato_bot("linkedin_token_data", oggi.strftime("%Y-%m-%d"))
@@ -275,7 +311,7 @@ def verifica_scadenza_token_linkedin():
 
         if giorni_rimanenti <= 0:
             invia_alert_rinnovo_linkedin(
-                f"Il tuo token LinkedIn ha raggiunto i *60 giorni* ed è scaduto. I post automatici sul tuo profilo sono fermi finché non lo aggiorni.",
+                "Il tuo token LinkedIn ha raggiunto i *60 giorni* ed è scaduto. I post automatici sul tuo profilo sono fermi finché non lo aggiorni.",
                 urgente=True
             )
         elif giorni_rimanenti in (7, 5, 2, 1):
@@ -287,19 +323,53 @@ def verifica_scadenza_token_linkedin():
         pass
 
 # -------------------------------------------------------------
-# PUBBLICAZIONE SU LINKEDIN (PROFILO PERSONALE - API REST 202611)
+# PUBBLICAZIONE LINKEDIN: POST SENZA LINK + PRIMO COMMENTO CON FONTI
 # -------------------------------------------------------------
 def escape_little_text_linkedin(testo):
     """Escapa i caratteri riservati dal formato Little Text di LinkedIn Posts API."""
-    # Rimuove prima eventuali doppi asterischi Markdown generati per errore
     testo = testo.replace("**", "").replace("*", "")
     caratteri_riservati = r'([\\|{}\[\]()<>#~_])'
     return re.sub(caratteri_riservati, r'\\\1', testo)
 
-def pubblica_su_linkedin(testo_post, url_fonte=""):
-    if not LINKEDIN_ACCESS_TOKEN:
-        print("    [LinkedIn] Token assente: pubblicazione saltata.")
+def rimuovi_url_dal_testo(testo):
+    """Rimuove qualsiasi URL dal corpo principale del post per massimizzare la reach organica."""
+    senza_url = re.sub(r'https?://\S+|www\.\S+', '', testo)
+    senza_url = re.sub(r'\n{3,}', '\n\n', senza_url)
+    return senza_url.strip()
+
+def pubblica_primo_commento_linkedin(post_urn, author_urn, testo_commento, headers_base):
+    """Pubblica il primo commento sotto il post appena creato con fonte ufficiale e contatto diretto."""
+    if not post_urn or not testo_commento:
         return
+
+    urn_encoded = quote(post_urn, safe='')
+    url_commenti = f"https://api.linkedin.com/rest/socialActions/{urn_encoded}/comments"
+
+    headers_comm = dict(headers_base)
+    headers_comm["Linkedin-Version"] = "202611"
+
+    payload_commento = {
+        "actor": author_urn,
+        "object": post_urn,
+        "message": {
+            "text": testo_commento[:1200]
+        }
+    }
+
+    try:
+        r_comm = requests.post(url_commenti, headers=headers_comm, json=payload_commento, timeout=15)
+        if r_comm.status_code in (200, 201):
+            print("    ✅ [LinkedIn Commento OK] Fonte ufficiale e contatto WhatsApp inseriti nel primo commento.")
+        else:
+            print(f"    ⚠️ [LinkedIn Commento Avviso {r_comm.status_code}]: {r_comm.text[:180]}")
+    except Exception as e:
+        print(f"    ⚠️ [LinkedIn Commento Eccezione]: {e}")
+
+def pubblica_su_linkedin(testo_post, titolo_box="", url_fonte=""):
+    consentito, motivo = puo_pubblicare_su_linkedin()
+    if not consentito:
+        print(f"    [LinkedIn Saltato] {motivo}")
+        return False
 
     token = str(LINKEDIN_ACCESS_TOKEN).strip()
     headers_base = {
@@ -317,19 +387,18 @@ def pubblica_su_linkedin(testo_post, url_fonte=""):
                     f"LinkedIn ha rifiutato il token di accesso (Errore {r_me.status_code}: token scaduto o revocato).",
                     urgente=True
                 )
-            return
+            return False
 
         person_id = r_me.json().get("sub")
         if not person_id:
             print("    ⚠️ [LinkedIn] Impossibile recuperare person_id dal profilo.")
-            return
+            return False
 
         author_urn = f"urn:li:person:{person_id}"
 
-        testo_formattato = escape_little_text_linkedin(testo_post.strip())
-        if url_fonte and url_fonte.startswith("http") and url_fonte not in testo_post:
-            url_escaped = escape_little_text_linkedin(url_fonte)
-            testo_formattato += f"\n\n🔗 Approfondimento e fonte ufficiale: {url_escaped}"
+        # 1. Prepara il post PULITO senza alcun link esterno nel testo
+        testo_senza_link = rimuovi_url_dal_testo(testo_post)
+        testo_formattato = escape_little_text_linkedin(testo_senza_link)
 
         headers_post = dict(headers_base)
         headers_post["Linkedin-Version"] = "202611"
@@ -349,8 +418,25 @@ def pubblica_su_linkedin(testo_post, url_fonte=""):
 
         r_post = requests.post("https://api.linkedin.com/rest/posts", headers=headers_post, json=payload, timeout=15)
         if r_post.status_code in (200, 201):
-            post_id = r_post.headers.get("x-restli-id", "OK")
-            print(f"    ✅ [LinkedIn OK] Post pubblicato sul profilo personale (ID: {post_id})")
+            post_urn = r_post.headers.get("x-restli-id", "")
+            print(f"    ✅ [LinkedIn OK] Post pubblicato sul profilo personale (ID: {post_urn or 'OK'})")
+
+            # 2. Inserisce subito il primo commento con il link ufficiale e il contatto diretto Desk Enertekno
+            testo_wa = quote(f"Salve Enertekno, ho letto il post su LinkedIn riguardo: {titolo_box}")
+            link_wa = f"https://wa.me/{WHATSAPP_NUMERO}?text={testo_wa}"
+
+            righe_commento = ["📌 Riferimenti operativi e approfondimenti:"]
+            if url_fonte and url_fonte.startswith("http"):
+                righe_commento.append(f"🔗 Documento / Fonte ufficiale: {url_fonte}")
+            righe_commento.append(f"💬 Vuoi una verifica rapida sulla tua azienda? Scrivici direttamente sul Desk Tecnico Enertekno: {link_wa}")
+
+            time.sleep(3)
+            pubblica_primo_commento_linkedin(post_urn, author_urn, "\n".join(righe_commento), headers_base)
+
+            # Registra pubblicazione LinkedIn per rispettare il ritmo settimanale
+            scrivi_stato_bot("linkedin_ultimo_post_ts", datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
+            registra_elemento(f"linkedin_{url_fonte or datetime.now().timestamp()}", tipologia='post_linkedin')
+            return True
         else:
             print(f"    ❌ [LinkedIn Errore {r_post.status_code}]: {r_post.text[:220]}")
             if r_post.status_code in (401, 403):
@@ -358,9 +444,11 @@ def pubblica_su_linkedin(testo_post, url_fonte=""):
                     f"Errore di autorizzazione durante la pubblicazione su LinkedIn ({r_post.status_code}). Verifica o rinnova il token.",
                     urgente=True
                 )
+            return False
 
     except Exception as e:
         print(f"    ❌ [LinkedIn Eccezione]: {e}")
+        return False
 
 # -------------------------------------------------------------
 # TRASMISSIONE TELEGRAM CON VALIDAZIONE LINK E DIAGNOSTICA
@@ -435,7 +523,6 @@ def elabora_comandi_telegram_in_arrivo():
             if not testo or not chat_id:
                 continue
 
-            # Memorizza automaticamente l'ID della chat privata se l'admin scrive al bot
             if chat_type == "private":
                 scrivi_stato_bot("admin_chat_id_rilevato", str(chat_id))
 
@@ -445,19 +532,25 @@ def elabora_comandi_telegram_in_arrivo():
                     "Comandi disponibili:\n"
                     "🔍 `/cerca <parola>` : cerca bandi e misure archiviate (es. `/cerca bess`, `/cerca nis2`)\n"
                     "🔧 `/contotermico` : checklist procedure e adempimenti Conto Termico 3.0 per installatori\n"
-                    "🔑 `/statolinkedin` : verifica i giorni rimanenti prima della scadenza del token LinkedIn\n"
+                    "🔑 `/statolinkedin` : verifica stato token e post pubblicati su LinkedIn\n"
                     "📞 `/contatti` : recapiti diretti per consulenza su pratiche GSE/ENEA e diagnosi"
                 )
                 invia_telegram(chat_id, guida)
 
             elif testo.startswith("/statolinkedin"):
                 data_att = leggi_stato_bot("linkedin_token_data", "")
+                post_7gg = post_linkedin_ultimi_7_giorni()
                 if not LINKEDIN_ACCESS_TOKEN or not data_att:
                     invia_telegram(chat_id, "⚠️ Nessun token LinkedIn attivo configurato.")
                 else:
                     gg = (datetime.now() - datetime.strptime(data_att, "%Y-%m-%d")).days
                     rim = max(0, LINKEDIN_TOKEN_DURATA_GG - gg)
-                    invia_telegram(chat_id, f"🔑 *Stato Token LinkedIn:*\nAttivato il `{data_att}`.\nGiorni rimanenti prima del rinnovo: *{rim} giorni*.")
+                    invia_telegram(
+                        chat_id,
+                        f"🔑 *Stato LinkedIn Lead Engine:*\n"
+                        f"• Token attivato il: `{data_att}` (rimangono *{rim} giorni*)\n"
+                        f"• Post pubblicati ultimi 7 giorni: *{post_7gg}/{MAX_POST_LINKEDIN_SETTIMANA}*"
+                    )
 
             elif testo.startswith("/cerca"):
                 termine = testo.replace("/cerca", "").strip()
@@ -525,22 +618,17 @@ def estrai_novita_fonti():
     novita_secondarie = []
 
     siti_prioritari = [
-        # Decreti & Bandi MASE
         {"url": "https://www.mase.gov.it/bandi", "fonte": "MASE - Bandi & Avvisi"},
         {"url": "https://www.mase.gov.it/decreti", "fonte": "MASE - Decreti Ministeriali & Direttoriali"},
         {"url": "https://www.mase.gov.it/comunicati", "fonte": "MASE - Sala Stampa"},
-        # ENEA Diagnosi & Detrazioni
         {"url": "https://www.efficienzaenergetica.enea.it/per-le-imprese/diagnosi-energetiche.html", "fonte": "ENEA - Diagnosi Energetiche & Audit102"},
         {"url": "https://www.efficienzaenergetica.enea.it/detrazioni-fiscali.html", "fonte": "ENEA - Detrazioni & Ecobonus"},
-        # GSE, MIMIT, ARERA
         {"url": "https://www.gse.it/servizi-per-te/efficienza-energetica/conto-termico", "fonte": "GSE - Conto Termico"},
         {"url": "https://www.gse.it/servizi-per-te/attuazione-misure-pnrr/transizione-5-0", "fonte": "GSE - Transizione 5.0"},
         {"url": "https://www.gse.it/media/avvisi", "fonte": "GSE - Avvisi & Regole Operative"},
         {"url": "https://www.mimit.gov.it/it/notizie-stampa", "fonte": "MIMIT - Incentivi, Transizione & Digitale"},
         {"url": "https://www.arera.it/atti-e-provvedimenti/delibere", "fonte": "ARERA - Normativa Tecnica & Reti"},
-        # ACN (Agenzia per la Cybersicurezza Nazionale - NIS2 e bandi)
         {"url": "https://www.acn.gov.it/portale/notizie", "fonte": "ACN - Cybersicurezza & NIS2"},
-        # Aggregatori & Presidi Territoriali
         {"url": "https://www.incentivi.gov.it/it/catalogo", "fonte": "Incentivi.gov.it - Catalogo Nazionale"},
         {"url": "https://www.unioncamere.gov.it/comunicazione/primo-piano", "fonte": "Unioncamere - Bandi Voucher CCIAA"},
         {"url": "https://bur.regione.veneto.it/", "fonte": "BUR Regione Veneto"},
@@ -667,7 +755,7 @@ def analizza_pagina(url):
         return "", []
 
 # -------------------------------------------------------------
-# PULIZIA JSON E VALUTAZIONE AI (TELEGRAM + POST LINKEDIN)
+# PULIZIA JSON E VALUTAZIONE AI (TELEGRAM + LINKEDIN LEAD ENGINE)
 # -------------------------------------------------------------
 def pulisci_e_carica_json(testo_grezzo):
     testo_pulito = testo_grezzo.strip()
@@ -681,7 +769,7 @@ def valuta_documento_con_ai(titolo, fonte, testo, allegati):
 
     prompt = f"""
     Sei il Direttore Tecnico e Commerciale di Enertekno e Obiettivo Ambiente.
-    Devi filtrare le notizie e tradurre quelle rilevanti in schede chiare per Telegram e in un post professionale per il tuo profilo personale LinkedIn rivolto ai potenziali clienti di Enertekno (imprenditori, energy manager, IT manager, aziende manifatturiere e del terziario).
+    Devi filtrare le notizie e tradurre quelle rilevanti in schede chiare per Telegram e in un post ad alta conversione per il tuo profilo personale LinkedIn rivolto a decisori aziendali (imprenditori, CFO, energy manager, IT manager).
     RISPONDI ESCLUSIVAMENTE CON UN OGGETTO JSON VALIDO, senza testo introduttivo né commenti.
 
     Fonte: {fonte}
@@ -692,29 +780,32 @@ def valuta_documento_con_ai(titolo, fonte, testo, allegati):
 
     CRITERI DI AMMISSIONE (SE NON RIENTRA QUI, RISPONDI {{"pertinente": false}}):
     1. TEMI AMMESSI:
-       - Efficienza energetica (inclusa efficienza energetica nei processi produttivi / industriali, diagnosi energetiche D.Lgs. 102/14, Portale Audit102 ENEA, energivori e gasivori).
+       - Efficienza energetica (efficienza nei processi produttivi, diagnosi energetiche D.Lgs. 102/14, Portale Audit102 ENEA, energivori e gasivori).
        - Transizione energetica (Transizione 5.0, CER).
        - BESS (sistemi di accumulo elettrochimico / batterie).
        - Fotovoltaico e Pompe di calore.
        - Conto Termico (2.0 / 3.0) e relative procedure/adempimenti GSE.
        - Bandi, incentivi e normative tecniche di riferimento (CEI, UNI, GSE, ENEA, ARERA).
-       - Legge di Bilancio / Manovra: nella parte dedicata agli aiuti/detrazioni/incentivi alle imprese e ai cittadini/famiglie in materia di efficienza energetica, transizione energetica, pompe di calore, fotovoltaico, BESS.
-       - Cybersecurity & Sicurezza Informatica aziendale (Direttiva NIS2, adempimenti ACN, certificazioni ISO 27001, bandi/voucher per la sicurezza informatica e digitalizzazione sicura delle PMI).
+       - Legge di Bilancio / Manovra: aiuti/detrazioni/incentivi alle imprese e famiglie su efficienza energetica, transizione energetica, pompe di calore, fotovoltaico, BESS.
+       - Cybersecurity & Sicurezza Informatica aziendale (Direttiva NIS2, adempimenti ACN, certificazioni ISO 27001, bandi/voucher per sicurezza informatica e digitalizzazione sicura PMI).
     2. ESCLUSIONE ASSOLUTA (pertinente: false):
        - Infrastrutture pubbliche (strade, ponti, ferrovie, porti, aeroporti, dighe, acquedotti, trasporto pubblico, lavori stradali).
        - Cronaca o geopolitica priva di impatti su impianti, norme tecniche, cybersecurity aziendale o agevolazioni.
 
-    REGOLE DI STILE E CANALI:
-    - Linguaggio chiaro, zero burocratese.
-    - Se è una bozza di Legge di Bilancio / DDL non ancora approvato in via definitiva, imposta categoria = "ANTICIPAZIONE_MANOVRA".
-    - SPECIFICO PER "POST_LINKEDIN":
-      Scrivi un post in prima persona professionale (120-200 parole) per il profilo LinkedIn del referente Enertekno, pensato per generare contatti e richieste di consulenza da parte di potenziali clienti aziendali:
-      * Copre bandi, incentivi, novità Legge di Bilancio sulla transizione energetica, efficienza nei processi produttivi, BESS/FV/PdC e novità/bandi di Cybersecurity (es. NIS2, ISO 27001, bandi sicurezza IT).
-      * Hook iniziale incisivo sul risparmio economico, sull'opportunità fiscale/bando o sulla tutela normativa dell'azienda.
-      * 3 punti elenco concreti (usando simboli come 🔹 o ✅, MAI asterischi Markdown) con vantaggi economici, requisiti e scadenze.
-      * Chiusura autorevole che posiziona Enertekno come partner tecnico per analisi, progettazione, sicurezza e gestione pratiche/bandi, con invito a commentare o scrivere in DM.
-      * 4-5 hashtag pertinenti in fondo (#EfficienzaEnergetica #TransizioneEnergetica #BandiImprese #Cybersecurity #Enertekno).
-      * Se la notizia riguarda SOLO privati/condomini senza impatto per aziende B2B, lascia "POST_LINKEDIN" vuoto ("").
+    REGOLE PER "POST_LINKEDIN" (METODO ACQUISIZIONE CLIENTI B2B A COSTO ZERO):
+    Scrivi un post in prima persona (140-220 parole) pensato per generare commenti e richieste in DM da potenziali clienti Enertekno:
+    1. PRIME 2 RIGHE (HOOK ENTRO 210 CARATTERI): Non iniziare con "È stato pubblicato il decreto...". Apri con una soglia economica, una scadenza perentoria o l'errore concreto che fa perdere soldi o sanzionare un'azienda (es. "Molte PMI stanno pianificando il fotovoltaico con accumulo senza sapere che un dettaglio burocratico blocca l'incentivo.").
+    2. CORPO AD ALTO VALORE (3 punti elenco con 🔹):
+       🔹 Impatto economico reale: quanto si recupera in euro/% o quale sanzione/costo si evita.
+       🔹 Il vincolo critico dove si sbaglia: il requisito tecnico/documentale da verificare prima di firmare preventivi o avviare lavori (es. diagnosi ante-operam, portale GSE/ENEA/ACN, cumulabilità).
+       🔹 Passo pratico immediato per l'azienda.
+    3. CHIUSURA CONVERSAZIONALE (NO VENDITA DIRETTA):
+       - NON inserire nessun URL o link nel testo (verranno messi automaticamente nel primo commento).
+       - NON usare frasi pubblicitarie tipo "Contattaci per un preventivo".
+       - Chiudi con una domanda aperta rivolta a imprenditori/manager + un invito a commentare una parola chiave (es. "Commenta DIAGNOSI / CONTO TERMICO / NIS2 qui sotto o scrivimi in privato se vuoi verificare la situazione della tua azienda").
+       - Usa 3-4 hashtag mirati alla fine (#EfficienzaEnergetica #TransizioneEnergetica #BandiImprese #Cybersecurity #Enertekno).
+       - MAI usare asterischi Markdown (* o **).
+    - Se la notizia riguarda SOLO privati/condomini senza impatto B2B, lascia "POST_LINKEDIN" vuoto ("").
 
     Smistamento target Telegram:
     - Se bando/incentivo solo per PRIVATI o FAMIGLIE (no imprese): compila SOLO "INSTALLATORI" e "PROFESSIONISTI".
@@ -727,7 +818,7 @@ def valuta_documento_con_ai(titolo, fonte, testo, allegati):
       "pertinente": true,
       "categoria": "ANTICIPAZIONE_MANOVRA" oppure "INCENTIVO_IMPRESE" oppure "INCENTIVO_PRIVATI_FAMIGLIE" oppure "PROCEDURA_CONTO_TERMICO_NORMATIVA" oppure "CYBERSECURITY_IMPRESE",
       "titolo_efficace": "TITOLO BREVE IN MAIUSCOLO CON TEMA E VANTAGGIO",
-      "POST_LINKEDIN": "Testo completo del post LinkedIn senza asterischi Markdown (oppure stringa vuota se solo per privati)",
+      "POST_LINKEDIN": "Testo completo del post LinkedIn senza URL e senza asterischi Markdown (oppure stringa vuota se solo per privati)",
       "schede": {{
         "PMI": {{
           "sintesi_vantaggio": "Cosa prevede l'incentivo, il bando, l'obbligo (energia o cybersecurity) o la norma in modo chiaro",
@@ -791,7 +882,7 @@ def valuta_documento_con_ai(titolo, fonte, testo, allegati):
     return {"pertinente": False, "_errore_tecnico": True}
 
 # -------------------------------------------------------------
-# DISPATCH CANALI TELEGRAM + PROFILO PERSONALE LINKEDIN
+# DISPATCH CANALI TELEGRAM (INVARIATO) + LINKEDIN LEAD ENGINE
 # -------------------------------------------------------------
 def inoltra_a_canali(dati, url_fonte, fonte_originale):
     schede = dati.get("schede", {})
@@ -813,14 +904,14 @@ def inoltra_a_canali(dati, url_fonte, fonte_originale):
             "_Misura inserita nella manovra in discussione: attendere l'approvazione definitiva prima di avviare i lavori._\n\n"
         )
 
-    # 0. PUBBLICAZIONE SU LINKEDIN (PROFILO PERSONALE PER POTENZIALI CLIENTI ENERTEKNO)
+    # 0. PUBBLICAZIONE SU LINKEDIN (POST SENZA LINK + PRIMO COMMENTO CON FONTE E CONTATTO)
     if post_linkedin and "PMI" in schede:
         if categoria == "ANTICIPAZIONE_MANOVRA":
             post_linkedin = (
                 "⚠️ AGGIORNAMENTO MANOVRA (MISURA IN DISCUSSIONE - NON ANCORA DEFINITIVA)\n\n"
                 + post_linkedin
             )
-        pubblica_su_linkedin(post_linkedin, url_fonte)
+        pubblica_su_linkedin(post_linkedin, titolo_box=titolo_box, url_fonte=url_fonte)
 
     # 1A. CANALE DIRETTO ENERTEKNO - PMI & PROCESSI PRODUTTIVI
     if "PMI" in schede and CANALI.get("PMI_ENERTEKNO"):
