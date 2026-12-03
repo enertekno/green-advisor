@@ -1,10 +1,11 @@
-name: Agente Enertekno Multi-Social
+name: Agente Enertekno Multi-Canale
 
 on:
   schedule:
-    # Esegue dal lunedì al venerdì alle 08:30 e alle 14:30 UTC (09:30 e 15:30 ora italiana solare)
-    - cron: '30 8,14 * * 1-5'
-  workflow_dispatch: # Permette l'avvio manuale dalla scheda Actions
+    # 08:30, 12:00 e 17:30 ora italiana (07:30, 11:00, 16:30 UTC)
+    - cron: '30 7,16 * * 1-5'
+    - cron: '0 11 * * 1-5'
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -25,12 +26,10 @@ jobs:
       - name: Installa le dipendenze
         run: |
           python -m pip install --upgrade pip
-          pip install requests feedparser beautifulsoup4 google-genai
+          pip install requests feedparser beautifulsoup4 google-genai pillow
 
       - name: Avvia l'Agente
         env:
-          TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
-          CHAT_ID: ${{ secrets.CHAT_ID }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           LINKEDIN_ACCESS_TOKEN: ${{ secrets.LINKEDIN_ACCESS_TOKEN }}
           LINKEDIN_PERSON_URN: ${{ secrets.LINKEDIN_PERSON_URN }}
@@ -38,9 +37,9 @@ jobs:
           FB_PAGE_ACCESS_TOKEN: ${{ secrets.FB_PAGE_ACCESS_TOKEN }}
         run: python agent.py
 
-      - name: Salva lo storico delle notizie pubblicate
+      - name: Salva il database storico
         run: |
           git config --local user.email "github-actions[bot]@users.noreply.github.com"
           git config --local user.name "github-actions[bot]"
-          git add storico.json
-          git diff --quiet && git diff --staged --quiet || (git commit -m "Aggiornamento storico notizie" && git push)
+          git add storico.db
+          git diff --quiet && git diff --staged --quiet || (git commit -m "Aggiornamento storico.db" && git push)
