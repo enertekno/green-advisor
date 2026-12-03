@@ -1,0 +1,38 @@
+name: Radar Lead B2B EnerTekno
+
+on:
+  schedule:
+    # Ogni lunedì alle 06:00 UTC (07:00 ora italiana)
+    - cron: '0 6 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-leads:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Scarica il repository
+        uses: actions/checkout@v4
+
+      - name: Configura Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Installa dipendenze
+        run: |
+          python -m pip install --upgrade pip
+          pip install requests beautifulsoup4
+
+      - name: Estrai aziende target (CSEA + OpenStreetMap)
+        run: python prospecting.py
+
+      - name: Salva file CSV dei lead
+        run: |
+          git config --local user.email "github-actions[bot]@users.noreply.github.com"
+          git config --local user.name "github-actions[bot]"
+          git add lead_enertekno.csv
+          git diff --quiet && git diff --staged --quiet || (git commit -m "Aggiornamento lead B2B EnerTekno" && git push)
