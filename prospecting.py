@@ -2,78 +2,87 @@ import os
 import re
 import csv
 import time
+import urllib3
 import requests
 from bs4 import BeautifulSoup
 from urllib.parse import urljoin
 from datetime import datetime
+
+urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
 # =============================================================
 # CONFIGURAZIONE TERRITORIALE COMPLETA (NORD ITALIA - 6 REGIONI)
 # =============================================================
 PROVINCE_TARGET = [
     # VENETO (7)
-    {"nome": "Belluno", "osm": ["Belluno"], "sigla": "BL", "regione": "Veneto"},
-    {"nome": "Padova", "osm": ["Padova"], "sigla": "PD", "regione": "Veneto"},
-    {"nome": "Rovigo", "osm": ["Rovigo"], "sigla": "RO", "regione": "Veneto"},
-    {"nome": "Treviso", "osm": ["Treviso"], "sigla": "TV", "regione": "Veneto"},
-    {"nome": "Venezia", "osm": ["Venezia"], "sigla": "VE", "regione": "Veneto"},
-    {"nome": "Verona", "osm": ["Verona"], "sigla": "VR", "regione": "Veneto"},
-    {"nome": "Vicenza", "osm": ["Vicenza"], "sigla": "VI", "regione": "Veneto"},
+    {"nome": "Treviso", "osm": "Treviso", "sigla": "TV", "regione": "Veneto"},
+    {"nome": "Padova", "osm": "Padova", "sigla": "PD", "regione": "Veneto"},
+    {"nome": "Venezia", "osm": "Venezia", "sigla": "VE", "regione": "Veneto"},
+    {"nome": "Vicenza", "osm": "Vicenza", "sigla": "VI", "regione": "Veneto"},
+    {"nome": "Verona", "osm": "Verona", "sigla": "VR", "regione": "Veneto"},
+    {"nome": "Belluno", "osm": "Belluno", "sigla": "BL", "regione": "Veneto"},
+    {"nome": "Rovigo", "osm": "Rovigo", "sigla": "RO", "regione": "Veneto"},
 
     # EMILIA-ROMAGNA (9)
-    {"nome": "Bologna", "osm": ["Bologna"], "sigla": "BO", "regione": "Emilia-Romagna"},
-    {"nome": "Ferrara", "osm": ["Ferrara"], "sigla": "FE", "regione": "Emilia-Romagna"},
-    {"nome": "Forlì-Cesena", "osm": ["Forlì-Cesena"], "sigla": "FC", "regione": "Emilia-Romagna"},
-    {"nome": "Modena", "osm": ["Modena"], "sigla": "MO", "regione": "Emilia-Romagna"},
-    {"nome": "Parma", "osm": ["Parma"], "sigla": "PR", "regione": "Emilia-Romagna"},
-    {"nome": "Piacenza", "osm": ["Piacenza"], "sigla": "PC", "regione": "Emilia-Romagna"},
-    {"nome": "Ravenna", "osm": ["Ravenna"], "sigla": "RA", "regione": "Emilia-Romagna"},
-    {"nome": "Reggio Emilia", "osm": ["Reggio nell'Emilia", "Reggio Emilia"], "sigla": "RE", "regione": "Emilia-Romagna"},
-    {"nome": "Rimini", "osm": ["Rimini"], "sigla": "RN", "regione": "Emilia-Romagna"},
-
-    # TRENTINO-ALTO ADIGE (2)
-    {"nome": "Bolzano", "osm": ["Bolzano - Bozen", "Bolzano", "Südtirol - Alto Adige"], "sigla": "BZ", "regione": "Trentino-Alto Adige"},
-    {"nome": "Trento", "osm": ["Trento"], "sigla": "TN", "regione": "Trentino-Alto Adige"},
-
-    # FRIULI-VENEZIA GIULIA (4)
-    {"nome": "Gorizia", "osm": ["Gorizia"], "sigla": "GO", "regione": "Friuli-Venezia Giulia"},
-    {"nome": "Pordenone", "osm": ["Pordenone"], "sigla": "PN", "regione": "Friuli-Venezia Giulia"},
-    {"nome": "Trieste", "osm": ["Trieste"], "sigla": "TS", "regione": "Friuli-Venezia Giulia"},
-    {"nome": "Udine", "osm": ["Udine"], "sigla": "UD", "regione": "Friuli-Venezia Giulia"},
+    {"nome": "Bologna", "osm": "Bologna", "sigla": "BO", "regione": "Emilia-Romagna"},
+    {"nome": "Modena", "osm": "Modena", "sigla": "MO", "regione": "Emilia-Romagna"},
+    {"nome": "Reggio Emilia", "osm": "Reggio nell'Emilia", "sigla": "RE", "regione": "Emilia-Romagna"},
+    {"nome": "Parma", "osm": "Parma", "sigla": "PR", "regione": "Emilia-Romagna"},
+    {"nome": "Piacenza", "osm": "Piacenza", "sigla": "PC", "regione": "Emilia-Romagna"},
+    {"nome": "Ferrara", "osm": "Ferrara", "sigla": "FE", "regione": "Emilia-Romagna"},
+    {"nome": "Ravenna", "osm": "Ravenna", "sigla": "RA", "regione": "Emilia-Romagna"},
+    {"nome": "Forlì-Cesena", "osm": "Forlì-Cesena", "sigla": "FC", "regione": "Emilia-Romagna"},
+    {"nome": "Rimini", "osm": "Rimini", "sigla": "RN", "regione": "Emilia-Romagna"},
 
     # LOMBARDIA (12)
-    {"nome": "Bergamo", "osm": ["Bergamo"], "sigla": "BG", "regione": "Lombardia"},
-    {"nome": "Brescia", "osm": ["Brescia"], "sigla": "BS", "regione": "Lombardia"},
-    {"nome": "Como", "osm": ["Como"], "sigla": "CO", "regione": "Lombardia"},
-    {"nome": "Cremona", "osm": ["Cremona"], "sigla": "CR", "regione": "Lombardia"},
-    {"nome": "Lecco", "osm": ["Lecco"], "sigla": "LC", "regione": "Lombardia"},
-    {"nome": "Lodi", "osm": ["Lodi"], "sigla": "LO", "regione": "Lombardia"},
-    {"nome": "Mantova", "osm": ["Mantova"], "sigla": "MN", "regione": "Lombardia"},
-    {"nome": "Milano", "osm": ["Milano"], "sigla": "MI", "regione": "Lombardia"},
-    {"nome": "Monza e della Brianza", "osm": ["Monza e della Brianza"], "sigla": "MB", "regione": "Lombardia"},
-    {"nome": "Pavia", "osm": ["Pavia"], "sigla": "PV", "regione": "Lombardia"},
-    {"nome": "Sondrio", "osm": ["Sondrio"], "sigla": "SO", "regione": "Lombardia"},
-    {"nome": "Varese", "osm": ["Varese"], "sigla": "VA", "regione": "Lombardia"},
+    {"nome": "Brescia", "osm": "Brescia", "sigla": "BS", "regione": "Lombardia"},
+    {"nome": "Bergamo", "osm": "Bergamo", "sigla": "BG", "regione": "Lombardia"},
+    {"nome": "Milano", "osm": "Milano", "sigla": "MI", "regione": "Lombardia"},
+    {"nome": "Monza e della Brianza", "osm": "Monza e della Brianza", "sigla": "MB", "regione": "Lombardia"},
+    {"nome": "Mantova", "osm": "Mantova", "sigla": "MN", "regione": "Lombardia"},
+    {"nome": "Cremona", "osm": "Cremona", "sigla": "CR", "regione": "Lombardia"},
+    {"nome": "Como", "osm": "Como", "sigla": "CO", "regione": "Lombardia"},
+    {"nome": "Lecco", "osm": "Lecco", "sigla": "LC", "regione": "Lombardia"},
+    {"nome": "Varese", "osm": "Varese", "sigla": "VA", "regione": "Lombardia"},
+    {"nome": "Pavia", "osm": "Pavia", "sigla": "PV", "regione": "Lombardia"},
+    {"nome": "Lodi", "osm": "Lodi", "sigla": "LO", "regione": "Lombardia"},
+    {"nome": "Sondrio", "osm": "Sondrio", "sigla": "SO", "regione": "Lombardia"},
+
+    # FRIULI-VENEZIA GIULIA (4)
+    {"nome": "Udine", "osm": "Udine", "sigla": "UD", "regione": "Friuli-Venezia Giulia"},
+    {"nome": "Pordenone", "osm": "Pordenone", "sigla": "PN", "regione": "Friuli-Venezia Giulia"},
+    {"nome": "Trieste", "osm": "Trieste", "sigla": "TS", "regione": "Friuli-Venezia Giulia"},
+    {"nome": "Gorizia", "osm": "Gorizia", "sigla": "GO", "regione": "Friuli-Venezia Giulia"},
+
+    # TRENTINO-ALTO ADIGE (2)
+    {"nome": "Trento", "osm": "Trento", "sigla": "TN", "regione": "Trentino-Alto Adige"},
+    {"nome": "Bolzano", "osm": "Bolzano - Bozen", "sigla": "BZ", "regione": "Trentino-Alto Adige"},
 
     # PIEMONTE (8)
-    {"nome": "Alessandria", "osm": ["Alessandria"], "sigla": "AL", "regione": "Piemonte"},
-    {"nome": "Asti", "osm": ["Asti"], "sigla": "AT", "regione": "Piemonte"},
-    {"nome": "Biella", "osm": ["Biella"], "sigla": "BI", "regione": "Piemonte"},
-    {"nome": "Cuneo", "osm": ["Cuneo"], "sigla": "CN", "regione": "Piemonte"},
-    {"nome": "Novara", "osm": ["Novara"], "sigla": "NO", "regione": "Piemonte"},
-    {"nome": "Torino", "osm": ["Torino"], "sigla": "TO", "regione": "Piemonte"},
-    {"nome": "Verbano-Cusio-Ossola", "osm": ["Verbano-Cusio-Ossola"], "sigla": "VB", "regione": "Piemonte"},
-    {"nome": "Vercelli", "osm": ["Vercelli"], "sigla": "VC", "regione": "Piemonte"},
+    {"nome": "Torino", "osm": "Torino", "sigla": "TO", "regione": "Piemonte"},
+    {"nome": "Cuneo", "osm": "Cuneo", "sigla": "CN", "regione": "Piemonte"},
+    {"nome": "Novara", "osm": "Novara", "sigla": "NO", "regione": "Piemonte"},
+    {"nome": "Alessandria", "osm": "Alessandria", "sigla": "AL", "regione": "Piemonte"},
+    {"nome": "Asti", "osm": "Asti", "sigla": "AT", "regione": "Piemonte"},
+    {"nome": "Biella", "osm": "Biella", "sigla": "BI", "regione": "Piemonte"},
+    {"nome": "Vercelli", "osm": "Vercelli", "sigla": "VC", "regione": "Piemonte"},
+    {"nome": "Verbano-Cusio-Ossola", "osm": "Verbano-Cusio-Ossola", "sigla": "VB", "regione": "Piemonte"},
+]
+
+OVERPASS_ENDPOINTS = [
+    "https://overpass-api.de/api/interpreter",
+    "https://maps.mail.ru/osm/tools/overpass/api/interpreter",
+    "https://overpass.kumi.systems/api/interpreter"
 ]
 
 SIGLE_PROVINCE = [p["sigla"] for p in PROVINCE_TARGET]
 CSV_OUTPUT = "lead_enertekno.csv"
-PROVINCE_PER_ESECUZIONE = 14  # 14 x 3 esecuzioni = tutte le 42 province senza timeout Overpass
+PROVINCE_PER_ESECUZIONE = 6  # 6 province veloci per esecuzione (7 cicli coprono tutte le 42 province)
 
 HEADERS = {"User-Agent": "EnerTekno-Research-Bot/1.0 (desk@enertekno.it)"}
 
 # =============================================================
-# 1. RADAR ELENCHI PUBBLICI CSEA (ENERGIVORE & GASIVORE)
+# 1. RADAR ELENCHI PUBBLICI CSEA (CON FIX SSL)
 # =============================================================
 def estrai_da_csea():
     print("=== [1/2] Scansione Elenchi Pubblici CSEA (Energivore & Gasivore) ===")
@@ -86,12 +95,12 @@ def estrai_da_csea():
     for page_url in url_elenchi:
         tipo = "Elettrivora CSEA" if "elettricita" in page_url else "Gasivora CSEA"
         try:
-            r = requests.get(page_url, headers=HEADERS, timeout=15)
+            r = requests.get(page_url, headers=HEADERS, timeout=20, verify=False)
             soup = BeautifulSoup(r.text, "html.parser")
             for a in soup.find_all("a", href=True):
                 href = a["href"]
                 testo = a.get_text(strip=True)
-                if any(ext in href.lower() for ext in [".csv", ".xlsx", ".xls"]) and any(
+                if any(ext in href.lower() for ext in [".csv", ".xlsx", ".xls", ".pdf"]) and any(
                     k in (href + testo).lower() for k in ["elenco", "energivor", "gasivor", "imprese"]
                 ):
                     file_url = urljoin(page_url, href)
@@ -112,9 +121,8 @@ def estrai_da_csea():
 
     return leads_csea
 
-
 # =============================================================
-# 2. ESTRAZIONE IMPRESE DA OPENSTREETMAP (OVERPASS API)
+# 2. ESTRAZIONE IMPRESE DA OPENSTREETMAP (MULTI-SERVER VELOCE)
 # =============================================================
 def estrai_contatti_da_sito(url):
     if not url:
@@ -122,12 +130,12 @@ def estrai_contatti_da_sito(url):
     if not url.startswith("http"):
         url = "https://" + url
     try:
-        r = requests.get(url, headers=HEADERS, timeout=8)
+        r = requests.get(url, headers=HEADERS, timeout=7, verify=False)
         testo = r.text
         emails = set(re.findall(r"[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}", testo))
         emails_pulite = [
             e for e in emails
-            if not any(x in e.lower() for x in ["sentry", "example", "wix", "wordpress", ".png", ".jpg", "privacy"])
+            if not any(x in e.lower() for x in ["sentry", "example", "wix", "wordpress", ".png", ".jpg", "privacy", "pec.it"])
         ]
         tel_match = re.findall(r"(?:\+39\s?)?0\d{1,3}[\s.-]?\d{5,8}", testo)
         email_str = ", ".join(sorted(emails_pulite)[:2])
@@ -136,67 +144,66 @@ def estrai_contatti_da_sito(url):
     except Exception:
         return "", ""
 
-
 def interroga_overpass(prov_dict):
     nome_display = prov_dict["nome"]
-    nomi_osm = "|".join(re.escape(n) for n in prov_dict["osm"])
+    nome_osm = prov_dict["osm"]
     print(f"  -> Interrogazione OpenStreetMap: {nome_display} ({prov_dict['sigla']} - {prov_dict['regione']})...")
 
+    # Query ottimizzata (corrispondenza esatta senza regex pesanti)
     query = f"""
-    [out:json][timeout:45];
-    area["name"~"^({nomi_osm})$"]["admin_level"~"6|4"]->.searchArea;
+    [out:json][timeout:30];
+    area["name"="{nome_osm}"]["admin_level"="6"]->.searchArea;
     (
-      node["industrial"~"factory|food|metal|plastics|pharmaceutical"](area.searchArea);
-      way["industrial"~"factory|food|metal|plastics|pharmaceutical"](area.searchArea);
-      node["craft"~"bakery|confectionery|metal_construction|carpenter"](area.searchArea);
-      way["craft"~"bakery|confectionery|metal_construction|carpenter"](area.searchArea);
-      node["building"="warehouse"]["name"](area.searchArea);
+      way["industrial"]["name"](area.searchArea);
+      node["industrial"]["name"](area.searchArea);
       way["building"="warehouse"]["name"](area.searchArea);
-      node["tourism"="hotel"]["stars"~"4|5"](area.searchArea);
-      way["tourism"="hotel"]["stars"~"4|5"](area.searchArea);
+      node["tourism"="hotel"]["name"](area.searchArea);
+      way["tourism"="hotel"]["name"](area.searchArea);
     );
-    out center tags 80;
+    out center tags 60;
     """
-    try:
-        resp = requests.post(
-            "https://overpass-api.de/api/interpreter",
-            data={"data": query},
-            headers=HEADERS,
-            timeout=55
-        )
-        if resp.status_code != 200:
-            print(f"     [WARN] Overpass HTTP {resp.status_code} su {nome_display}")
-            return []
-        return resp.json().get("elements", [])
-    except Exception as e:
-        print(f"     [WARN] Errore Overpass su {nome_display}: {e}")
-        return []
 
+    for endpoint in OVERPASS_ENDPOINTS:
+        try:
+            resp = requests.post(
+                endpoint,
+                data={"data": query},
+                headers=HEADERS,
+                timeout=35
+            )
+            if resp.status_code == 200:
+                dati = resp.json().get("elements", [])
+                print(f"     [OK] Trovati {len(dati)} elementi grezzi su {nome_display}")
+                return dati
+        except Exception:
+            continue
+
+    print(f"     [WARN] Nessun server Overpass ha risposto in tempo su {nome_display}")
+    return []
 
 def classifica_settore(tags):
-    ind = tags.get("industrial", "")
-    craft = tags.get("craft", "")
-    if "food" in ind or craft in ("bakery", "confectionery"):
+    ind = tags.get("industrial", "").lower()
+    nome = tags.get("name", "").lower()
+    if any(k in ind + " " + nome for k in ["food", "past", "aliment", "dolci", "caseif", "carni", "avicol", "cantine", "vin"]):
         return "Agroalimentare (Pastifici / Alimentare / Dolciaria / Avicola)"
-    if tags.get("building") == "warehouse":
+    if tags.get("building") == "warehouse" or any(k in nome for k in ["logist", "freddo", "frigo", "trasport"]):
         return "Logistica & Magazzini / Catena del Freddo"
     if tags.get("tourism") == "hotel":
         return "Hotel & Terziario"
     return "Manifatturiero (Metalli / Plastica / Gomma / Farmaceutica / Meccanica)"
 
-
 def seleziona_lotto_province():
-    """Ruota automaticamente 14 province a esecuzione per coprire tutte le 42 province senza timeout."""
-    settimana = datetime.now().isocalendar()[1]
-    blocco = settimana % 3
+    """Ruota 6 province per esecuzione così da completare in ~1 minuto senza errori 502."""
+    giorno_anno = datetime.now().timetuple().tm_yday
+    tot_blocchi = len(PROVINCE_TARGET) // PROVINCE_PER_ESECUZIONE
+    blocco = giorno_anno % tot_blocchi
     inizio = blocco * PROVINCE_PER_ESECUZIONE
     fine = inizio + PROVINCE_PER_ESECUZIONE
-    return PROVINCE_TARGET[inizio:fine], blocco + 1
-
+    return PROVINCE_TARGET[inizio:fine], blocco + 1, tot_blocchi
 
 def estrai_da_openstreetmap():
-    lotto, num_lotto = seleziona_lotto_province()
-    print(f"\n=== [2/2] Estrazione Aziende Target da OpenStreetMap (Lotto {num_lotto}/3: {len(lotto)} province) ===")
+    lotto, num_lotto, tot_lotti = seleziona_lotto_province()
+    print(f"\n=== [2/2] Estrazione Aziende Target da OpenStreetMap (Lotto {num_lotto}/{tot_lotti}: {len(lotto)} province) ===")
     leads = []
     nomi_visti = set()
 
@@ -234,10 +241,9 @@ def estrai_da_openstreetmap():
                 "telefono": telefono,
                 "note_commerciali": "Proporre Audit Energetico / Fotovoltaico + BESS / Conto Termico"
             })
-        time.sleep(3)
+        time.sleep(2)
 
     return leads
-
 
 def main():
     esistenti = {}
@@ -261,7 +267,6 @@ def main():
         writer.writerows(esistenti.values())
 
     print(f"\n✅ Completato: {aggiunti} nuovi lead aggiunti (Totale in {CSV_OUTPUT}: {len(esistenti)}).")
-
 
 if __name__ == "__main__":
     main()
