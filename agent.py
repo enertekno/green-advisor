@@ -21,9 +21,9 @@ FB_PAGE_ID = os.environ.get("FB_PAGE_ID", "").strip()
 FB_PAGE_ACCESS_TOKEN = os.environ.get("FB_PAGE_ACCESS_TOKEN", "").strip()
 
 STORICO_FILE = "storico.json"
-WHATSAPP_LINK = "https://wa.me/393517591236?text=Buongiorno%2C%20vorrei%20una%20valutazione%20tecnica%20su%20incentivi%20ed%20efficienza%20energetica"
+WHATSAPP_LINK = "https://wa.me/393517591236?text=Buongiorno%2C%20vorrei%20una%20valutazione%20tecnica%20da%20EnerTekno"
 
-# Feed RSS di settore (Energia, Ambiente, Bandi, Normativa)
+# Feed RSS di settore (Energia, Bandi, Normativa)
 RSS_FEEDS = [
     "https://www.qualenergia.it/feed/",
     "https://www.rinnovabili.it/feed/",
@@ -87,8 +87,8 @@ def genera_contenuti_social(titolo, sommario, link):
     client = genai.Client(api_key=GEMINI_API_KEY)
 
     prompt = f"""
-Sei il consulente senior di Enertekno (efficienza energetica, Conto Termico, Transizione 5.0, rinnovabili) e Obiettivo Ambiente (consulenza ambientale, autorizzazioni, sostenibilità).
-Analizza questa notizia di settore e genera 3 testi distinti in formato JSON puro (senza markdown ```json):
+Sei il consulente senior di EnerTekno (società specializzata in efficienza energetica, Conto Termico, Transizione 5.0, impianti fotovoltaici, pompe di calore e incentivi per imprese).
+Analizza questa notizia di settore e genera 3 testi distinti esclusivamente a nome di EnerTekno in formato JSON puro (senza markdown ```json):
 
 NOTIZIA:
 Titolo: {titolo}
@@ -102,19 +102,19 @@ REGOLE RIGIDE PER I 3 CAMPI JSON:
    - Spiega in 4-5 righe cosa cambia e qual è l'opportunità pratica per le aziende.
    - Chiudi con:
      🔗 <a href="{link}">Approfondisci la fonte</a>
-     💬 Vuoi verificare l'impatto sulla tua azienda? <a href="{WHATSAPP_LINK}">Scrivici su WhatsApp per una valutazione tecnica</a>
+     💬 Vuoi verificare l'impatto sulla tua azienda? <a href="{WHATSAPP_LINK}">Scrivici su WhatsApp per una valutazione tecnica con EnerTekno</a>
 
 2. "linkedin_post":
-   - Post B2B autorevole di massimo 1.100 caratteri.
+   - Post B2B autorevole firmato EnerTekno di massimo 1.100 caratteri.
    - NON INSERIRE ALCUN LINK (né http, né https, né www) nel testo del post.
    - Inizia con un gancio forte sul problema/opportunità per le PMI o aziende energivore.
    - Spiega l'impatto pratico della novità con elenchi puntati puliti.
-   - Chiudi con una domanda aperta per stimolare i commenti e la frase: "Trovi il link alla fonte ufficiale nel primo commento 👇" seguito da 3-4 hashtag pertinenti (#EfficienzaEnergetica #ContoTermico #Transizione50 #Sostenibilità).
+   - Chiudi con una domanda aperta per stimolare i commenti e la frase: "Trovi il link alla fonte ufficiale nel primo commento 👇" seguito da 3-4 hashtag pertinenti (#EnerTekno #EfficienzaEnergetica #ContoTermico #Transizione50).
 
 3. "facebook_post":
    - Post divulgativo ma professionale per la Pagina aziendale EnerTekno (max 900 caratteri).
    - Spiega il vantaggio concreto per aziende e privati interessati.
-   - Chiudi con una call to action conversazionale ("Scrivici nei commenti o su WhatsApp per una prima valutazione tecnica con i nostri consulenti Enertekno e Obiettivo Ambiente") e inserisci su nuova riga:
+   - Chiudi con una call to action conversazionale ("Scrivici nei commenti o su WhatsApp per una prima valutazione tecnica con i consulenti EnerTekno") e inserisci su nuova riga:
      Fonte ufficiale: {link}
 
 Restituisci SOLO un oggetto JSON valido con le chiavi: "telegram", "linkedin_post", "facebook_post".
@@ -171,7 +171,6 @@ def pubblica_linkedin(testo_post, link_fonte):
         "X-Restli-Protocol-Version": "2.0.0"
     }
 
-    # 1. Pubblica il post testuale senza link
     post_url = "https://api.linkedin.com/v2/ugcPosts"
     post_payload = {
         "author": LINKEDIN_PERSON_URN,
@@ -195,7 +194,6 @@ def pubblica_linkedin(testo_post, link_fonte):
     post_urn = resp.headers.get("x-restli-id") or resp.json().get("id")
     print(f"[OK] Post pubblicato su LinkedIn (URN: {post_urn}).")
 
-    # 2. Inserisci il link nel primo commento
     if post_urn and link_fonte:
         time.sleep(3)
         encoded_urn = urllib.parse.quote(post_urn, safe="")
@@ -203,7 +201,7 @@ def pubblica_linkedin(testo_post, link_fonte):
         comment_payload = {
             "actor": LINKEDIN_PERSON_URN,
             "message": {
-                "text": f"🔗 Approfondisci la notizia ufficiale qui: {link_fonte}\n\nPer una valutazione tecnica dedicata alla tua azienda: {WHATSAPP_LINK}"
+                "text": f"🔗 Approfondisci la notizia ufficiale qui: {link_fonte}\n\nPer una valutazione tecnica dedicata con EnerTekno: {WHATSAPP_LINK}"
             }
         }
         c_resp = requests.post(comment_url, headers=headers, json=comment_payload, timeout=20)
@@ -233,7 +231,7 @@ def pubblica_facebook(testo_post, link_fonte):
     resp = requests.post(url, data=payload, timeout=20)
     if resp.status_code == 200:
         post_id = resp.json().get("id")
-        print(f"[OK] Pubblicato sulla Pagina Facebook (Post ID: {post_id}).")
+        print(f"[OK] Pubblicato sulla Pagina Facebook EnerTekno (Post ID: {post_id}).")
         return True
 
     print(f"[ERRORE] Facebook ({resp.status_code}): {resp.text}")
@@ -267,7 +265,7 @@ def trova_notizia_rilevante(storico):
 
 
 def main():
-    print("=== Avvio Agente Enertekno / Obiettivo Ambiente ===")
+    print("=== Avvio Agente EnerTekno ===")
     storico = carica_storico()
 
     notizia = trova_notizia_rilevante(storico)
