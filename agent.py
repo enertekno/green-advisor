@@ -21,7 +21,7 @@ FB_PAGE_ID = os.environ.get("FB_PAGE_ID", "").strip()
 FB_PAGE_ACCESS_TOKEN = os.environ.get("FB_PAGE_ACCESS_TOKEN", "").strip()
 
 STORICO_FILE = "storico.json"
-WHATSAPP_LINK = "https://wa.me/393470000000?text=Buongiorno%2C%20vorrei%20una%20valutazione%20tecnica%20su%20incentivi%20ed%20efficienza%20energetica"
+WHATSAPP_LINK = "https://wa.me/393517591236?text=Buongiorno%2C%20vorrei%20una%20valutazione%20tecnica%20su%20incentivi%20ed%20efficienza%20energetica"
 
 # Feed RSS di settore (Energia, Ambiente, Bandi, Normativa)
 RSS_FEEDS = [
