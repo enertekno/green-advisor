@@ -13,7 +13,7 @@ from PIL import Image, ImageDraw, ImageFont
 from urllib.parse import quote, urlparse, urlunparse, urljoin
 from google import genai
 from google.genai import types
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, date
 
 # -------------------------------------------------------------
 # CONFIGURAZIONE CANALI E CONTATTI
@@ -45,6 +45,59 @@ MODELLI_DISPONIBILI = [
 MAX_NOTIFICHE_GIORNALIERE = 3  # 1 alle 08:30, 1 alle 12:00, 1 alle 17:30
 
 # -------------------------------------------------------------
+# SETTORI TARGET VERTICALI ENERTEKNO
+# -------------------------------------------------------------
+SETTORI_VERTICALI = [
+    "Agroalimentare (pastifici, industria alimentare, industria dolciaria, industria avicola, trasformazione)",
+    "Manifatturiero (lavorazione plastica, gomma, alluminio, ferro, trattamenti termici industriali, farmaceutica, tessile, metalmeccanica)",
+    "Logistica & Catena del Freddo (magazzini refrigerati, hub logistici, celle frigorifere)",
+    "Hotel & Terziario (strutture ricettive, centri commerciali, direzionale, cliniche/RSA)",
+    "Condomini Centralizzati & Residenziale (centrali termiche condominiali, contabilizzazione, riqualificazione impianti)"
+]
+
+# -------------------------------------------------------------
+# SCADENZE ENERGIVORE / GASIVORE & DIAGNOSI (ALERT 3 MESI PRIMA)
+# -------------------------------------------------------------
+SCADENZE_ENERGIVORE = [
+    {
+        "codice": "ENEA_31_MARZO",
+        "mese_scadenza": 3,
+        "giorno_scadenza": 31,
+        "giorni_preavviso": 90,
+        "titolo": "SCADENZA ENERGIVORE & DIAGNOSI | COMUNICAZIONE ANNUALE RISPARMI ENEA (ENTRO IL 31 MARZO)",
+        "settori": "Manifatturiero (plastica, gomma, alluminio, ferro, trattamenti termici, farmaceutica, tessile, metalmeccanica) e Agroalimentare (pastifici, dolciaria, avicola)",
+        "descrizione_tecnica": "Entro il 31 marzo le imprese soggette a Diagnosi Energetica obbligatoria (D.Lgs. 102/2014) devono comunicare all'ENEA i risparmi energetici conseguiti nell'anno solare precedente tramite il portale Audit102.",
+        "azione_enertekno": "Muoversi almeno 3 mesi prima permette di raccogliere i dati dai misuratori di reparto, validare gli IPE (Indicatori di Prestazione Energetica) e trasmettere la rendicontazione senza incorrere in sanzioni.",
+        "link_ufficiale": "https://www.efficienzaenergetica.enea.it/per-le-imprese/diagnosi-energetiche.html",
+        "image_prompt": "Industrial energy manager inspecting electrical sub-metering panels in a modern Italian manufacturing factory"
+    },
+    {
+        "codice": "CSEA_ENERGIVORE_16_NOV",
+        "mese_scadenza": 11,
+        "giorno_scadenza": 16,
+        "giorni_preavviso": 90,
+        "titolo": "IMPRESE ENERGIVORE & GASIVORE | PREPARAZIONE ISCRIZIONE ELENCHI CSEA E CONDIZIONALITÀ GREEN",
+        "settori": "Manifatturiero (lavorazione plastica, gomma, alluminio, ferro, trattamenti termici, farmaceutica, tessile, metalmeccanica), Agroalimentare (pastifici, industria alimentare, dolciaria, avicola) e Logistica del Freddo",
+        "descrizione_tecnica": "Tra il 30 settembre e il 16 novembre apre la sessione ordinaria sul Portale CSEA per l'iscrizione agli Elenchi delle imprese a forte consumo di energia elettrica (elettrivore) e gas naturale (gasivore). Per le elettrivore (D.M. 256/2024) è obbligatorio aver caricato una Diagnosi Energetica valida su ENEA prima della domanda e rispettare almeno una delle 'condizionalità green' (interventi da diagnosi, copertura rinnovabile >=30% o garanzie d'origine).",
+        "azione_enertekno": "Partire 3 mesi prima è indispensabile per calcolare gli indici VAL/fatturato, verificare i consumi per POD/PDR e redigere o aggiornare la Diagnosi Energetica prima dell'apertura del portale CSEA.",
+        "link_ufficiale": "https://www.csea.it/",
+        "image_prompt": "High voltage industrial transformer and rooftop solar photovoltaic plant on a large food and metal manufacturing facility"
+    },
+    {
+        "codice": "DIAGNOSI_ENEA_5_DIC",
+        "mese_scadenza": 12,
+        "giorno_scadenza": 5,
+        "giorni_preavviso": 90,
+        "titolo": "OBBLIGO DIAGNOSI ENERGETICA UNI CEI EN 16247 | SCADENZA ENEA 5 DICEMBRE (SOGLIA 10 TJ / ENERGIVORE)",
+        "settori": "Manifatturiero (trattamenti termici, plastica, gomma, alluminio, ferro, farmaceutica, tessile, metalmeccanica), Agroalimentare (pastifici, dolciaria, avicola) e Grandi Strutture Terziario/Logistica",
+        "descrizione_tecnica": "Entro il 5 dicembre (con caricamento sul portale ENEA Audit102 entro il 22 dicembre) scade l'obbligo di redazione e invio della Diagnosi Energetica conforme alla norma UNI CEI EN 16247 per grandi imprese, imprese energivore iscritte agli elenchi CSEA e imprese con consumo annuo superiore a 10 TJ (Direttiva EED). Le sanzioni amministrative arrivano fino a 40.000 € per mancata diagnosi e fino a 20.000 € per diagnosi non conforme (profili di carico quartorari e monitoraggio per aree).",
+        "azione_enertekno": "Una diagnosi conforme ENEA richiede 8–12 settimane tra rilievi in campo, profili quartorari e modello energetico: avviare l'audit 3 mesi prima evita l'ingorgo autunnale e trasforma l'obbligo in un piano di rientro con Conto Termico e incentivi.",
+        "link_ufficiale": "https://www.efficienzaenergetica.enea.it/per-le-imprese/diagnosi-energetiche.html",
+        "image_prompt": "Engineers performing thermal imaging and energy audit on industrial furnaces and food processing machinery"
+    }
+]
+
+# -------------------------------------------------------------
 # PRE-FILTRI TEMATICI STRETTI & BLACKLIST INFRASTRUTTURE
 # -------------------------------------------------------------
 PAROLE_CORE_ENERGIA = [
@@ -54,7 +107,7 @@ PAROLE_CORE_ENERGIA = [
     "accumulo", "batterie", "storage", "transizione 5.0", "cer",
     "comunità energet", "cogeneraz", "recupero termico", "inverter",
     "bems", "auditing energetico", "uni cei en 16247", "ecobonus",
-    "detrazioni fiscali", "detrazione", "rinnovabil"
+    "detrazioni fiscali", "detrazione", "rinnovabil", "energivor", "gasivor"
 ]
 
 PAROLE_CONTESTO_NORMATIVO = [
@@ -62,7 +115,7 @@ PAROLE_CONTESTO_NORMATIVO = [
     "agevolaz", "contribut", "finanziament", "avviso", "decreto",
     "legge di bilancio", "manovra", "voucher", "cciaa", "camera di commercio",
     "circolare", "regole operative", "portaltermico", "gse", "enea",
-    "arera", "norma cei", "norma uni", "delibera", "dgr", "scadenza"
+    "arera", "csea", "norma cei", "norma uni", "delibera", "dgr", "scadenza"
 ]
 
 PAROLE_ESCLUSIONE = [
@@ -236,44 +289,44 @@ def scrivi_stato_bot(chiave, valore):
 # -------------------------------------------------------------
 # GENERAZIONE IMMAGINE PER I POST SOCIAL (IMAGEN + FALLBACK CARD)
 # -------------------------------------------------------------
-def genera_card_grafica_fallback(titolo_box):
-    """Genera una card grafica professionale 1200x675 con branding EnerTekno."""
+def genera_card_grafica_fallback(titolo_box, etichetta_settore="ENERTEKNO • NEWS"):
+    """Genera una card grafica professionale 1200x675 con branding EnerTekno e settore verticale."""
     w, h = 1200, 675
     img = Image.new("RGB", (w, h), color=(13, 35, 58))
     draw = ImageDraw.Draw(img)
 
-    # Sfondo sfumato blu petrolio -> verde energia
     for y in range(h):
         r = int(12 + (y / h) * 8)
         g = int(34 + (y / h) * 48)
         b = int(58 + (y / h) * 26)
         draw.line([(0, y), (w, y)], fill=(r, g, b))
 
-    # Barre laterali accento verde/oro
     draw.rectangle([0, 0, 22, h], fill=(38, 194, 129))
-    draw.rectangle([70, 65, 360, 118], fill=(38, 194, 129))
+    badge_text = f"ENERTEKNO • {etichetta_settore.upper()}"[:48]
+    badge_w = min(1100, max(360, len(badge_text) * 17 + 45))
+    draw.rectangle([70, 65, 70 + badge_w, 118], fill=(38, 194, 129))
 
     try:
-        font_badge = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 26)
-        font_title = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 48)
-        font_sub = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", 28)
+        font_badge = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 23)
+        font_title = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 46)
+        font_sub = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", 26)
     except Exception:
         font_badge = ImageFont.load_default()
         font_title = ImageFont.load_default()
         font_sub = ImageFont.load_default()
 
-    draw.text((88, 76), "ENERTEKNO • NEWS", fill=(10, 30, 45), font=font_badge)
+    draw.text((88, 78), badge_text, fill=(10, 30, 45), font=font_badge)
 
-    righe = textwrap.wrap(titolo_box.upper(), width=34)[:5]
+    righe = textwrap.wrap(titolo_box.upper(), width=35)[:5]
     y_text = 165
     for riga in righe:
         draw.text((70, y_text), riga, fill=(255, 255, 255), font=font_title)
-        y_text += 66
+        y_text += 64
 
     draw.line([(70, 540), (1130, 540)], fill=(60, 110, 130), width=2)
     draw.text(
         (70, 568),
-        f"Efficienza Energetica • Fotovoltaico • BESS • Conto Termico   |   WhatsApp +{WHATSAPP_NUMERO}",
+        f"Efficienza Energetica • Fotovoltaico • BESS • Diagnosi   |   WhatsApp +{WHATSAPP_NUMERO}",
         fill=(185, 235, 210),
         font=font_sub
     )
@@ -283,14 +336,14 @@ def genera_card_grafica_fallback(titolo_box):
     return buf.getvalue()
 
 
-def genera_immagine_social(prompt_immagine, titolo_box):
+def genera_immagine_social(prompt_immagine, titolo_box, etichetta_settore="EFFICIENZA ENERGETICA"):
     """Genera un'immagine 16:9 tramite Imagen 3; se non disponibile crea la card grafica EnerTekno."""
     try:
         client = genai.Client(api_key=GEMINI_API_KEY)
         prompt_completo = (
             f"Editorial corporate photography for an Italian renewable energy and industrial energy efficiency company: "
-            f"{prompt_immagine}. Modern solar panels, industrial heat pumps, or BESS battery storage, "
-            f"clean daylight architectural style, high resolution, photorealistic, no text or watermarks."
+            f"{prompt_immagine}. Clean daylight industrial/commercial architectural style, high resolution, "
+            f"photorealistic, no text, no logos, no watermarks."
         )
         result = client.models.generate_images(
             model="imagen-3.0-generate-002",
@@ -307,7 +360,7 @@ def genera_immagine_social(prompt_immagine, titolo_box):
     except Exception as e:
         print(f"    [Immagine AI WARN] Uso card grafica EnerTekno di fallback ({e})")
 
-    return genera_card_grafica_fallback(titolo_box), "image/png"
+    return genera_card_grafica_fallback(titolo_box, etichetta_settore), "image/png"
 
 # -------------------------------------------------------------
 # TRASMISSIONE TELEGRAM
@@ -445,6 +498,7 @@ def estrai_novita_fonti():
         {"url": "https://www.mase.gov.it/bandi", "fonte": "MASE - Bandi & Decreti Energia"},
         {"url": "https://www.mimit.gov.it/it/notizie-stampa", "fonte": "MIMIT - Incentivi & Transizione Imprese"},
         {"url": "https://www.arera.it/atti-e-provvedimenti/delibere", "fonte": "ARERA - Normativa Tecnica & Reti"},
+        {"url": "https://www.csea.it/", "fonte": "CSEA - Energivore & Gasivore"},
         {"url": "https://www.incentivi.gov.it/it/catalogo", "fonte": "Incentivi.gov.it - Catalogo Nazionale"},
         {"url": "https://www.unioncamere.gov.it/comunicazione/primo-piano", "fonte": "Unioncamere - Bandi Voucher CCIAA"},
         {"url": "https://bur.regione.veneto.it/", "fonte": "BUR Regione Veneto"},
@@ -474,6 +528,7 @@ def estrai_novita_fonti():
                     'efficienza energetica', 'transizione energetica', 'bess',
                     'fotovolt', 'pompa di calore', 'pompe di calore', 'conto termico',
                     'accumulo', 'batterie', 'transizione 5.0', 'cer', 'diagnosi energetica',
+                    'energivor', 'gasivor', 'csea',
                     'legge di bilancio', 'manovra', 'bando', 'contribut', 'voucher', 'incentiv'
                 ]):
                     if href.startswith('/'):
@@ -561,20 +616,24 @@ def analizza_pagina(url):
         return "", []
 
 # -------------------------------------------------------------
-# VALUTAZIONE AI RIGOROSA + TESTI SOCIAL ZERO-LINK + PROMPT IMMAGINE
+# VALUTAZIONE AI RIGOROSA + VERTICALIZZAZIONE SETTORIALE
 # -------------------------------------------------------------
 def valuta_documento_con_ai(titolo, fonte, testo, allegati):
     pdf_bytes, nome_pdf = scarica_primo_pdf(allegati)
+    elenco_settori = "\n".join(f"  - {s}" for s in SETTORI_VERTICALI)
 
     prompt = f"""
-    Sei il Direttore Tecnico e Commerciale di Enertekno (consulenza energetica, fotovoltaico, BESS, pompe di calore, Conto Termico, Transizione 5.0).
-    Devi filtrare con RIGORE ESTREMO le notizie e tradurre solo quelle davvero rilevanti in schede chiare per i canali Telegram e nei post social per LinkedIn e Facebook EnerTekno.
+    Sei il Direttore Tecnico e Commerciale di Enertekno (consulenza energetica, fotovoltaico, BESS, pompe di calore, Conto Termico, Transizione 5.0, diagnosi energetiche e pratiche imprese energivore/gasivore).
+    Devi filtrare con RIGORE ESTREMO le notizie e verticalizzarle sui comparti produttivi/civili più coinvolti.
 
     Fonte: {fonte}
     Titolo: {titolo}
     Allegati: {json.dumps(allegati)}
     Testo:
     {testo}
+
+    SETTORI VERTICALI DI RIFERIMENTO ENERTEKNO:
+{elenco_settori}
 
     CRITERI TASSATIVI DI AMMISSIONE (SE NON RIENTRA QUI, RISPONDI {{"pertinente": false}}):
 1. TEMI AMMESSI:
@@ -583,53 +642,60 @@ def valuta_documento_con_ai(titolo, fonte, testo, allegati):
   - BESS (sistemi di accumulo elettrochimico / batterie).
   - Fotovoltaico e Pompe di calore.
   - Conto Termico (2.0 / 3.0) e relative procedure/adempimenti GSE.
-  - Bandi, incentivi e normative tecniche di riferimento (CEI, UNI, GSE, ENEA, ARERA).
+  - Imprese Energivore / Gasivore (elenchi CSEA, condizionalità green D.M. 256/2024, Diagnosi Energetiche D.Lgs. 102/2014 / UNI CEI EN 16247 / ENEA).
+  - Bandi, incentivi e normative tecniche di riferimento (CEI, UNI, GSE, ENEA, ARERA, CSEA).
   - Legge di Bilancio / Manovra: SOLO nella parte dedicata agli aiuti/detrazioni/incentivi alle imprese e ai cittadini/famiglie in materia di efficienza energetica, transizione energetica, pompe di calore, fotovoltaico, BESS.
 2. ESCLUSIONE ASSOLUTA (pertinente: false):
   - Infrastrutture pubbliche (strade, ponti, ferrovie, porti, aeroporti, dighe, acquedotti, trasporto pubblico, lavori stradali).
   - Notizie politiche generiche, cronaca, geopolitica o temi ambientali privi di risvolti impiantistici, normativi o agevolativi.
 
-    REGOLE DI STILE E CANALI:
+    REGOLE DI VERTICALIZZAZIONE SETTORIALE E STILE:
+- Individua quali tra i SETTORI VERTICALI sono più adatti alla notizia:
+  * Se riguarda un solo settore specifico (es. solo Agroalimentare o solo Condomini centralizzati), verticalizza tutto il post su quel settore con esempi impiantistici reali (es. essiccatoi/forni nei pastifici, celle frigorifere nella logistica, presse/estrusori nella plastica e gomma, forni di trattamento termico nei metalli, centrali termiche condominiali).
+  * Se riguarda più settori (es. bandi trasversali o energivore), indica chiaramente in apertura "Settori particolarmente coinvolti: ..." elencando i comparti e le sottocategorie specifiche più impattate.
 - Linguaggio chiaro, zero burocratese. Estrai già i numeri chiave, aliquote, requisiti e scadenze così l'utente trova tutto nel post senza dover cliccare fuori.
 - Se è una bozza di Legge di Bilancio / DDL non ancora approvato in via definitiva, imposta categoria = "ANTICIPAZIONE_MANOVRA".
 - SPECIFICO PER IL CANALE "INSTALLATORI":
       Focus massimo su procedure, vincoli tecnici e adempimenti pratici (es. Portaltermico GSE, 60 giorni fine lavori, catalogo apparecchi, obbligo abbinamento FV+BESS a pompa di calore nel Conto Termico 3.0, diagnosi/APE, pratiche ENEA) formulati per spingere l'installatore a chiedere consulenza tecnica a Enertekno per gestire la pratica del suo cliente.
 - SPECIFICO PER "LINKEDIN_POST" (solo a nome EnerTekno):
-      Post B2B autorevole di massimo 1.150 caratteri con elenco puntato pratico. NON INSERIRE ALCUN LINK (né http, né https, né www) nel corpo del post. Chiudi con una domanda aperta e la frase "Trovi il contatto WhatsApp diretto e la fonte ufficiale nel primo commento 👇" + 4 hashtag (#EnerTekno #EfficienzaEnergetica #ContoTermico #Transizione50).
+      Post B2B autorevole e verticalizzato di massimo 1.150 caratteri con elenco puntato pratico. NON INSERIRE ALCUN LINK (né http, né https, né www) nel corpo del post. Chiudi con una domanda aperta rivolta agli imprenditori/energy manager dei settori coinvolti e la frase "Trovi il contatto WhatsApp diretto e la fonte ufficiale nel primo commento 👇" + 4 hashtag pertinenti (#EnerTekno #EfficienzaEnergetica #ImpreseEnergivore #TransizioneEnergetica).
 - SPECIFICO PER "FACEBOOK_POST" (solo per Pagina aziendale EnerTekno):
-      Post divulgativo ma ad alto valore tecnico (max 950 caratteri) con punti elenco sui vantaggi concreti. NON INSERIRE ALCUN LINK nel corpo del post (verrà messo nel primo commento). Chiudi con una call to action diretta: "Vuoi verificare se la tua azienda o il tuo immobile rientra nei requisiti? Scrivici nei commenti o su WhatsApp al +{WHATSAPP_NUMERO} per una valutazione tecnica con EnerTekno. (Link fonte nel primo commento 👇)".
+      Post divulgativo ma ad alto valore tecnico verticalizzato sul/sui settori coinvolti (max 950 caratteri) con punti elenco sui vantaggi concreti. NON INSERIRE ALCUN LINK nel corpo del post. Chiudi con: "La tua azienda o il tuo condominio rientra in questi settori? Scrivici nei commenti o su WhatsApp al +{WHATSAPP_NUMERO} per una valutazione tecnica con EnerTekno. (Link fonte nel primo commento 👇)".
 - SPECIFICO PER "IMAGE_PROMPT":
-      Descrizione visiva in inglese (max 25 parole) per generare una fotografia editoriale coerente con la notizia (es. impianti fotovoltaici su capannone industriale, pompa di calore moderna, batterie BESS).
+      Descrizione visiva in inglese (max 25 parole) coerente con il settore principale individuato (es. pasta factory rooftop solar, metal heat treatment plant energy efficiency, refrigerated logistics warehouse solar panels, residential condominium boiler room heat pump).
 
     Smistamento target Telegram:
-- Se bando/incentivo solo per PRIVATI o FAMIGLIE (no imprese): compila SOLO "INSTALLATORI" e "PROFESSIONISTI".
-- Se per IMPRESE / PROCESSI PRODUTTIVI / MANOVRA / CONTO TERMICO: compila "PMI", "INSTALLATORI", "PROFESSIONISTI".
+- Se bando/incentivo solo per PRIVATI, CONDOMINI o FAMIGLIE (no imprese): compila SOLO "INSTALLATORI" e "PROFESSIONISTI".
+- Se per IMPRESE / PROCESSI PRODUTTIVI / ENERGIVORE / MANOVRA / CONTO TERMICO: compila "PMI", "INSTALLATORI", "PROFESSIONISTI".
 - Se specificatamente per PA (escluso infrastrutture pubbliche): compila "ENTI".
 
     Compila il JSON:
     {{
       "pertinente": true,
       "categoria": "ANTICIPAZIONE_MANOVRA" oppure "INCENTIVO_IMPRESE" oppure "INCENTIVO_PRIVATI_FAMIGLIE" oppure "PROCEDURA_CONTO_TERMICO_NORMATIVA",
-      "titolo_efficace": "TITOLO BREVE IN MAIUSCOLO CON TEMA E VANTAGGIO",
-      "image_prompt": "Descrizione fotografica in inglese per l'immagine del post",
-      "linkedin_post": "Testo completo del post LinkedIn senza alcun link",
-      "facebook_post": "Testo completo del post Facebook senza alcun link",
+      "settori_coinvolti": "Elenco sintetico dei settori verticali più coinvolti (es. Agroalimentare - pastifici e industria alimentare; Manifatturiero - plastica, gomma e trattamenti termici)",
+      "settore_badge": "Etichetta breve max 28 caratteri per la grafica (es. AGROALIMENTARE & INDUSTRIA)",
+      "titolo_efficace": "TITOLO BREVE IN MAIUSCOLO CON SETTORE, TEMA E VANTAGGIO",
+      "image_prompt": "Descrizione fotografica in inglese coerente con il settore",
+      "linkedin_post": "Testo completo del post LinkedIn verticalizzato senza alcun link",
+      "facebook_post": "Testo completo del post Facebook verticalizzato senza alcun link",
       "schede": {{
         "PMI": {{
+          "settori_target": "Settori e lavorazioni particolarmente coinvolti",
           "sintesi_vantaggio": "Cosa prevede l'incentivo o la norma in modo chiaro",
-          "esempio_rientro": "Impatto economico stimato o risparmio sui costi energetici",
-          "chi_accede_in_chiaro": "Chi può accedere (imprese, processi produttivi, famiglie, ecc.)",
+          "esempio_rientro": "Impatto economico stimato o risparmio sui costi energetici per quei settori",
+          "chi_accede_in_chiaro": "Chi può accedere (imprese, processi produttivi, energivore, ecc.)",
           "come_funziona_sportello": "Modalità di accesso e scadenza",
           "cosa_fare_ora": "Passo pratico da fare subito"
         }},
         "INSTALLATORI": {{
-          "opportunita_cantieri": "Tecnologie coinvolte (Pompe di calore, Fotovoltaico, BESS, ecc.) e vantaggi per il cliente",
+          "opportunita_cantieri": "Settori target e tecnologie coinvolte (Pompe di calore, Fotovoltaico, BESS, recupero termico)",
           "procedure_adempimenti_ct": "Dettaglio pratico su procedure, vincoli tecnici e adempimenti (es. Portaltermico GSE, tempistiche 60gg, asseverazioni, diagnosi/APE, requisiti tecnici) per non perdere l'agevolazione",
           "leva_consulenza": "Perché conviene affidare la pratica a Enertekno prima di chiudere il preventivo col cliente",
           "scadenza": "Termini operativi"
         }},
         "PROFESSIONISTI": {{
-          "quadro_normativo": "Riferimento normativo tecnico (Decreto, Regole GSE, Delibera ARERA, Norma CEI/UNI)",
+          "quadro_normativo": "Riferimento normativo tecnico (Decreto, Regole GSE, Delibera ARERA, CSEA, Norma CEI/UNI)",
           "perizie_asseverazioni": "Requisiti di diagnosi energetica, APE, asseverazioni e calcolo risparmi",
           "cumulo_incentivi": "Regole di cumulabilità o incompatibilità",
           "scadenza": "Scadenze"
@@ -654,7 +720,7 @@ def valuta_documento_con_ai(titolo, fonte, testo, allegati):
 
     for mod in MODELLI_DISPONIBILI:
         try:
-            print(f"    [AI] Valutazione stretta con {mod}...")
+            print(f"    [AI] Valutazione verticale con {mod}...")
             response = client.models.generate_content(
                 model=mod,
                 contents=parti_contenuto,
@@ -682,6 +748,7 @@ def inoltra_a_canali(dati, url_fonte, fonte_originale):
     schede = dati.get("schede", {})
     categoria = dati.get("categoria", "INCENTIVO_IMPRESE")
     titolo_box = dati.get("titolo_efficace", "AGGIORNAMENTO EFFICIENZA ENERGETICA").upper()
+    settori_coinvolti = dati.get("settori_coinvolti", "")
     allegati = dati.get("documenti_utili", [])
 
     allegati_str = ""
@@ -700,10 +767,13 @@ def inoltra_a_canali(dati, url_fonte, fonte_originale):
     # 1A. CANALE DIRETTO ENERTEKNO - PMI & PROCESSI PRODUTTIVI
     if "PMI" in schede and CANALI.get("PMI_ENERTEKNO"):
         s = schede["PMI"]
+        settori_txt = s.get("settori_target") or settori_coinvolti
+        riga_settori = f"🎯 *Settori particolarmente coinvolti:*\n{settori_txt}\n\n" if settori_txt else ""
         msg_ek = (
             f"⚡ *{titolo_box}*\n"
             f"_{fonte_originale}_\n\n"
             f"{avviso_bozza}"
+            f"{riga_settori}"
             f"💰 *Cosa prevede:*\n"
             f"{s.get('sintesi_vantaggio')}\n\n"
             f"📈 *Impatto economico & ROI:*\n"
@@ -712,7 +782,7 @@ def inoltra_a_canali(dati, url_fonte, fonte_originale):
             f"{s.get('chi_accede_in_chiaro')}\n\n"
             f"⏱ *Modalità & Scadenza:*\n"
             f"{s.get('come_funziona_sportello')}\n\n"
-            f"🎯 *Cosa fare subito:*\n"
+            f"🚀 *Cosa fare subito:*\n"
             f"{s.get('cosa_fare_ora')}\n"
             f"{allegati_str}\n"
             f"#Enertekno #EfficienzaEnergetica #Fotovoltaico #BESS"
@@ -765,7 +835,7 @@ def inoltra_a_canali(dati, url_fonte, fonte_originale):
             f"📌 *{titolo_box}*\n"
             f"_{fonte_originale}_\n\n"
             f"{avviso_bozza}"
-            f"⚙️ *Impianti & Opportunità:*\n"
+            f"⚙️ *Settori & Impianti:*\n"
             f"{s.get('opportunita_cantieri')}\n\n"
             f"📋 *Procedure e Adempimenti (Conto Termico / GSE / ENEA):*\n"
             f"{s.get('procedure_adempimenti_ct')}\n\n"
@@ -895,10 +965,10 @@ def carica_immagine_linkedin(person_urn, img_bytes, mime_type):
         print(f"    [LinkedIn Image WARN] {e}")
     return None
 
-def pubblica_linkedin(testo_post, link_fonte, img_bytes=None, mime_type="image/jpeg"):
+def pubblica_linkedin(testo_post, link_fonte, img_bytes=None, mime_type="image/jpeg", forza_pubblicazione=False):
     if not LINKEDIN_ACCESS_TOKEN or not testo_post:
         return False
-    if not puo_pubblicare_su_linkedin():
+    if not forza_pubblicazione and not puo_pubblicare_su_linkedin():
         print("    [LinkedIn SKIP] Limite massimo di 3 post negli ultimi 7 giorni raggiunto.")
         return False
 
@@ -998,7 +1068,6 @@ def pubblica_facebook(testo_post, link_fonte, img_bytes=None, mime_type="image/j
         print(f"    [Facebook OK] Pubblicato con immagine su Pagina EnerTekno (ID: {target_post_id})")
         registra_post_social("facebook")
 
-        # Aggiunge primo commento con WhatsApp diretto e link fonte
         if target_post_id and link_fonte:
             time.sleep(2)
             url_comment = f"https://graph.facebook.com/v27.0/{target_post_id}/comments"
@@ -1020,11 +1089,93 @@ def pubblica_facebook(testo_post, link_fonte, img_bytes=None, mime_type="image/j
     return False
 
 # -------------------------------------------------------------
+# CONTROLLO AUTOMATICO SCADENZE ENERGIVORE (ALMENO 3 MESI PRIMA)
+# -------------------------------------------------------------
+def verifica_e_pubblica_alert_energivore():
+    """Controlla se mancano <= 90 giorni (3 mesi) a una scadenza energivore/diagnosi e pubblica l'alert annuale."""
+    oggi = date.today()
+
+    for scad in SCADENZE_ENERGIVORE:
+        anno_target = oggi.year
+        data_scad = date(anno_target, scad["mese_scadenza"], scad["giorno_scadenza"])
+        if data_scad < oggi:
+            anno_target += 1
+            data_scad = date(anno_target, scad["mese_scadenza"], scad["giorno_scadenza"])
+
+        giorni_mancanti = (data_scad - oggi).days
+        id_alert = f"ALERT_ENERGIVORE_{scad['codice']}_{anno_target}"
+
+        if 0 < giorni_mancanti <= scad["giorni_preavviso"] and not elemento_gia_notificato(id_alert):
+            data_scad_str = data_scad.strftime("%d/%m/%Y")
+            print(f"\n>>> [ALERT SCADENZA ENERGIVORE -3 MESI] {scad['titolo']} (Scadenza: {data_scad_str}, -{giorni_mancanti} giorni)")
+
+            dati_alert = {
+                "pertinente": True,
+                "categoria": "PROCEDURA_CONTO_TERMICO_NORMATIVA",
+                "settori_coinvolti": scad["settori"],
+                "titolo_efficace": f"PREAVVISO -3 MESI ({data_scad_str}) | {scad['titolo']}",
+                "schede": {
+                    "PMI": {
+                        "settori_target": scad["settori"],
+                        "sintesi_vantaggio": scad["descrizione_tecnica"],
+                        "esempio_rientro": "Evita la decadenza dai benefici sugli oneri di sistema (elettrivore/gasivore) e sanzioni amministrative fino a 40.000 € per mancata o non conforme Diagnosi Energetica.",
+                        "chi_accede_in_chiaro": "Imprese energivore, gasivore, grandi imprese e siti con consumi > 10 TJ/anno.",
+                        "come_funziona_sportello": f"Scadenza ufficiale: {data_scad_str} (mancano {giorni_mancanti} giorni — finestra operativa di 3 mesi).",
+                        "cosa_fare_ora": scad["azione_enertekno"]
+                    },
+                    "PROFESSIONISTI": {
+                        "quadro_normativo": "D.Lgs. 102/2014 Art. 8, UNI CEI EN 16247, D.M. 256/2024, Circolari CSEA ed ENEA Audit102.",
+                        "perizie_asseverazioni": scad["descrizione_tecnica"],
+                        "cumulo_incentivi": "Verifica condizionalità green (diagnosi energetica, rinnovabili o garanzie d'origine).",
+                        "scadenza": data_scad_str
+                    }
+                },
+                "documenti_utili": []
+            }
+
+            inoltra_a_canali(dati_alert, scad["link_ufficiale"], f"Scadenzario Energivore EnerTekno ({data_scad_str})")
+
+            post_linkedin = (
+                f"⏳ PREAVVISO A 3 MESI ({data_scad_str}): {scad['titolo']}\n\n"
+                f"Settori particolarmente coinvolti: {scad['settori']}.\n\n"
+                f"{scad['descrizione_tecnica']}\n\n"
+                f"Perché attivarsi adesso (90 giorni prima):\n"
+                f"• Rilievo dei profili di carico e verifica dei misuratori di reparto senza urgenze\n"
+                f"• Controllo requisiti di conformità ENEA / CSEA ed evitare sanzioni o perdita sgravi in bolletta\n"
+                f"• Trasformare l'obbligo normativo in interventi agevolabili con Conto Termico e incentivi\n\n"
+                f"La tua azienda rientra tra le energivore, gasivore o sopra i 10 TJ/anno?\n"
+                f"Trovi il contatto WhatsApp diretto e il portale ufficiale nel primo commento 👇\n\n"
+                f"#EnerTekno #ImpreseEnergivore #DiagnosiEnergetica #EfficienzaEnergetica"
+            )
+
+            post_facebook = (
+                f"⏳ SCADENZA ENERGIVORE TRA 3 MESI ({data_scad_str})\n\n"
+                f"Settori particolarmente coinvolti: {scad['settori']}.\n\n"
+                f"{scad['descrizione_tecnica']}\n\n"
+                f"✅ {scad['azione_enertekno']}\n\n"
+                f"La tua azienda rientra in questi settori? Scrivici nei commenti o su WhatsApp al +{WHATSAPP_NUMERO} per una verifica tecnica con EnerTekno. (Link ufficiale nel primo commento 👇)"
+            )
+
+            img_bytes, mime_type = genera_immagine_social(
+                scad["image_prompt"],
+                f"SCADENZA {data_scad_str}: ENERGIVORE & DIAGNOSI",
+                "SCADENZA ENERGIVORE • -3 MESI"
+            )
+
+            pubblica_linkedin(post_linkedin, scad["link_ufficiale"], img_bytes, mime_type)
+            pubblica_facebook(post_facebook, scad["link_ufficiale"], img_bytes, mime_type)
+
+            registra_elemento(id_alert, tipologia='alert_energivore')
+            return True
+
+    return False
+
+# -------------------------------------------------------------
 # AVVIO OPERATIVO CONTROLLATO (MAX 1 PER FASCIA, MAX 3 AL GIORNO)
 # -------------------------------------------------------------
 def avvia_agente():
     ora_attuale = datetime.now().strftime("%H:%M")
-    print(f"=== AVVIO MONITORAGGIO MIRATO ENERTEKNO ({ora_attuale}) ===")
+    print(f"=== AVVIO MONITORAGGIO VERTICALE ENERTEKNO ({ora_attuale}) ===")
 
     if not GEMINI_API_KEY:
         print("❌ ERRORE: GEMINI_API_KEY assente.")
@@ -1042,7 +1193,12 @@ def avvia_agente():
         print("🛑 Raggiunto il limite massimo giornaliero di 3 notifiche. Nessun altro invio oggi.")
         return
 
-    # 3. Scansione fonti mappate
+    # 3. Controllo prioritario scadenze energivore/diagnosi (3 mesi prima)
+    if verifica_e_pubblica_alert_energivore():
+        print("\n✅ Pubblicato alert scadenza energivore con preavviso a 3 mesi.")
+        return
+
+    # 4. Scansione fonti mappate
     voci = estrai_novita_fonti()
     print(f"Scansione completata: {len(voci)} elementi candidati.\n")
 
@@ -1071,19 +1227,22 @@ def avvia_agente():
             registra_elemento(id_elemento, tipologia='scartato')
             continue
 
-        print(f"\n[{idx:02d}/{len(voci)}] >>> [ANALISI AI IN TARGET] {titolo_sintetico}...")
+        print(f"\n[{idx:02d}/{len(voci)}] >>> [ANALISI AI VERTICALE] {titolo_sintetico}...")
         chiamate_ai_effettuate += 1
         valutazione = valuta_documento_con_ai(voce["titolo"], voce["fonte"], testo, allegati)
 
         if valutazione.get("pertinente") and valutazione.get("schede"):
             destinatari = list(valutazione["schede"].keys())
+            settori_rilevati = valutazione.get("settori_coinvolti", "Industria & Terziario")
+            print(f"  -> Settori target: {settori_rilevati}")
             print(f"  -> Pubblicazione Telegram su: {destinatari}")
             inoltra_a_canali(valutazione, voce["link"], voce["fonte"])
 
-            print("  -> Generazione immagine per i social...")
+            print("  -> Generazione immagine verticale per i social...")
             img_bytes, mime_type = genera_immagine_social(
                 valutazione.get("image_prompt", voce["titolo"]),
-                valutazione.get("titolo_efficace", voce["titolo"])
+                valutazione.get("titolo_efficace", voce["titolo"]),
+                valutazione.get("settore_badge", "EFFICIENZA ENERGETICA")
             )
 
             print("  -> Pubblicazione Social (LinkedIn & Facebook EnerTekno)...")
