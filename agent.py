@@ -1,182 +1,780 @@
 import os
-import json
+import re
 import time
-import urllib.parse
-from datetime import datetime, timedelta, timezone
-import feedparser
+import json
+import sqlite3
+import random
 import requests
+import feedparser
+from bs4 import BeautifulSoup
+from urllib.parse import quote, urlparse, urlunparse, urljoin
 from google import genai
+from google.genai import types
+from datetime import datetime, timedelta
 
-# ==========================================
-# CONFIGURAZIONE VARIABILI D'AMBIENTE
-# ==========================================
-TELEGRAM_TOKEN = os.environ.get("TELEGRAM_TOKEN", "").strip()
-CHAT_ID = os.environ.get("CHAT_ID", "").strip()
-GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
+# -------------------------------------------------------------
+# CONFIGURAZIONE CANALI E CONTATTI
+# -------------------------------------------------------------
+TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN") or "8670220988:AAER5AkunwXHyqxZIWEUluxm5iAJgEgClog"
+WHATSAPP_NUMERO = "393517591236"
 
-LINKEDIN_ACCESS_TOKEN = os.environ.get("LINKEDIN_ACCESS_TOKEN", "").strip()
-LINKEDIN_PERSON_URN = os.environ.get("LINKEDIN_PERSON_URN", "").strip()
+CANALI = {
+    "PMI_ENERTEKNO": "-1004401878723",          # Canale Diretto Enertekno
+    "OBIETTIVO_AMBIENTE": "-1004296691972",     # Sportello Obiettivo Ambiente
+    "INSTALLATORI": "-1004405148343",           # Installatori Tech (Conto Termico & Agevolazioni)
+    "PROFESSIONISTI": "-1004334924733",         # Professionisti & Consulenti
+    "ENTI": "-1004352243891"                    # Enti & PA
+}
 
-FB_PAGE_ID = os.environ.get("FB_PAGE_ID", "").strip()
-FB_PAGE_ACCESS_TOKEN = os.environ.get("FB_PAGE_ACCESS_TOKEN", "").strip()
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
 
-STORICO_FILE = "storico.json"
-WHATSAPP_LINK = "https://wa.me/393517591236?text=Buongiorno%2C%20vorrei%20una%20valutazione%20tecnica%20da%20EnerTekno"
+LINKEDIN_ACCESS_TOKEN = (os.getenv("LINKEDIN_ACCESS_TOKEN") or "").strip()
+LINKEDIN_PERSON_URN = (os.getenv("LINKEDIN_PERSON_URN") or "").strip()
 
-# Feed RSS di settore (Energia, Bandi, Normativa)
-RSS_FEEDS = [
-    "https://www.qualenergia.it/feed/",
-    "https://www.rinnovabili.it/feed/",
-    "https://www.gse.it/media/comunicati/rss",
-    "https://www.mase.gov.it/notizie/rss.xml",
-    "https://www.efficienzaenergetica.enea.it/component/obrss/news.feed"
+FB_PAGE_ID = (os.getenv("FB_PAGE_ID") or "").strip()
+FB_PAGE_ACCESS_TOKEN = (os.getenv("FB_PAGE_ACCESS_TOKEN") or "").strip()
+
+MODELLI_DISPONIBILI = [
+    "gemini-2.5-flash",
+    "gemini-3.8-flash"
 ]
 
-KEYWORDS = [
-    "conto termico", "transizione 5.0", "5.0", "gse", "enea", "incentivi",
-    "efficienza energetica", "fotovoltaico", "pompe di calore", "diagnosi energetica",
-    "cer", "comunità energetiche", "ambiente", "rifiuti", "autorizzazioni", "aua",
-    "aia", "esg", "sostenibilità", "bandi", "pnrr", "decarbonizzazione"
+MAX_NOTIFICHE_GIORNALIERE = 3  # 1 alle 08:30, 1 alle 12:00, 1 alle 17:30
+
+# -------------------------------------------------------------
+# PRE-FILTRI TEMATICI STRETTI & BLACKLIST INFRASTRUTTURE
+# -------------------------------------------------------------
+PAROLE_CORE_ENERGIA = [
+    "efficienza energetica", "transizione energetica", "bess",
+    "fotovolt", "pompa di calore", "pompe di calore", "conto termico",
+    "processi produttivi", "processo produttivo", "diagnosi energetica",
+    "accumulo", "batterie", "storage", "transizione 5.0", "cer",
+    "comunità energet", "cogeneraz", "recupero termico", "inverter",
+    "bems", "auditing energetico", "uni cei en 16247", "ecobonus",
+    "detrazioni fiscali", "detrazione", "rinnovabil"
 ]
 
-# ==========================================
-# GESTIONE STORICO E LIMITI SETTIMANALI
-# ==========================================
-def carica_storico():
-    if os.path.exists(STORICO_FILE):
+PAROLE_CONTESTO_NORMATIVO = [
+    "bando", "incentiv", "fondo perduto", "credito d'imposta", "pnrr",
+    "agevolaz", "contribut", "finanziament", "avviso", "decreto",
+    "legge di bilancio", "manovra", "voucher", "cciaa", "camera di commercio",
+    "circolare", "regole operative", "portaltermico", "gse", "enea",
+    "arera", "norma cei", "norma uni", "delibera", "dgr", "scadenza"
+]
+
+PAROLE_ESCLUSIONE = [
+    "infrastruttur", "autostrad", "ferrovi", "stradal", "ponte", "viadotto",
+    "porto", "aeroporto", "trasporto pubblico", "metropolitana", "ciclovia",
+    "fogna", "fognatur", "acquedotto", "dissesto idrogeologico", "lavori stradali",
+    "asfaltatura", "rotatoria", "galleria", "viabilità", "edilizia scolastica",
+    "marchi+", "disegni+", "brevetti+", "startup innovativa", "voucher connettività",
+    "borse di studio", "concorso pubblico", "assunzione", "graduatoria personale"
+]
+
+# -------------------------------------------------------------
+# SCHEDE PROCEDURALI CONTO TERMICO & BESS (PER COMANDO /contotermico)
+# -------------------------------------------------------------
+GUIDE_CONTO_TERMICO_INSTALLATORI = [
+    {
+        "titolo": "CONTO TERMICO 3.0 | ABBINAMENTO FOTOVOLTAICO + BESS + POMPA DI CALORE",
+        "procedura": "Nel Conto Termico 3.0 (Titolo II.H), fotovoltaico e batterie di accumulo (BESS) sono incentivabili SOLO se installati congiuntamente alla sostituzione dell'impianto termico con pompa di calore elettrica.",
+        "adempimenti": "1. Sostituzione generatore esistente (no nuova installazione).\n2. Progetto/relazione tecnica e rispetto requisiti Ecodesign UNI EN 14825.\n3. Invio pratica su Portaltermico 3.0 entro 60 giorni dalla fine lavori.",
+        "gancio_consulenza": "Stai preparando un preventivo combinato Pompa di Calore + Fotovoltaico/BESS? Verifica prima con Enertekno i massimali di spesa e i requisiti tecnici per non perdere l'incentivo GSE."
+    },
+    {
+        "titolo": "CONTO TERMICO 3.0 | INTERVENTI SU AZIENDE E TERZIARIO (OBBLIGO DIAGNOSI & APE)",
+        "procedura": "Per le imprese e gli edifici del settore terziario (alberghi, uffici, capannoni, negozi), l'accesso agli incentivi di efficienza energetica (Titolo II) richiede adempimenti energetici preliminari.",
+        "adempimenti": "1. Diagnosi Energetica redatta da EGE certificato o ESCO (D.Lgs. 102/14).\n2. APE ante-operam e APE post-operam che dimostrino la riduzione del fabbisogno di energia primaria.\n3. Non cumulabilità con altre detrazioni fiscali nazionali (es. Ecobonus).",
+        "gancio_consulenza": "Hai un cliente business che vuole riqualificare la centrale termica? Enertekno redige Diagnosi Energetica, APE ante/post e gestisce l'intera pratica GSE."
+    },
+    {
+        "titolo": "CONTO TERMICO 3.0 | CHECKLIST CANTIERE E CATALOGO APPARECCHI GSE",
+        "procedura": "Per impianti fino a 35 kW si accede alla procedura semplificata se la macchina è nel Catalogo Apparecchi Pre-qualificati GSE. Sopra i 35 kW serve documentazione completa del costruttore.",
+        "adempimenti": "1. Obbligo di messa a punto e bilanciamento del sistema di distribuzione.\n2. Installazione valvole termostatiche modulanti su tutti i corpi scaldanti.\n3. Contabilizzazione del calore negli impianti centralizzati e foto georeferenziate pre/post opera.",
+        "gancio_consulenza": "Evita sospensioni o rigetti sul Portaltermico: affidati al Desk Tecnico Enertekno per il controllo documentale prima dell'avvio cantiere."
+    }
+]
+
+# -------------------------------------------------------------
+# DATABASE E GESTIONE SCHEMA AUTOMATICA
+# -------------------------------------------------------------
+def normalizza_url(url):
+    parsed = urlparse(url)
+    return urlunparse((parsed.scheme, parsed.netloc, parsed.path, '', '', ''))
+
+def init_db():
+    conn = sqlite3.connect("storico.db")
+    c = conn.cursor()
+    c.execute("""
+        CREATE TABLE IF NOT EXISTS elementi_notificati (
+            id TEXT PRIMARY KEY,
+            data_inserimento TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            tipologia TEXT DEFAULT 'bando'
+        )
+    """)
+    c.execute("PRAGMA table_info(elementi_notificati)")
+    colonne = [col[1] for col in c.fetchall()]
+    if 'tipologia' not in colonne:
+        c.execute("ALTER TABLE elementi_notificati ADD COLUMN tipologia TEXT DEFAULT 'bando'")
+
+    c.execute("""
+        CREATE TABLE IF NOT EXISTS archivio_schede (
+            id TEXT PRIMARY KEY,
+            titolo TEXT,
+            target TEXT,
+            testo_scheda TEXT,
+            data_inserimento TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+    """)
+    c.execute("""
+        CREATE TABLE IF NOT EXISTS stato_bot (
+            chiave TEXT PRIMARY KEY,
+            valore TEXT
+        )
+    """)
+    c.execute("""
+        CREATE TABLE IF NOT EXISTS log_social (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            piattaforma TEXT,
+            data_inserimento TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+    """)
+    conn.commit()
+    conn.close()
+
+def elemento_gia_notificato(identificativo):
+    identificativo_norm = normalizza_url(identificativo) if identificativo.startswith('http') else identificativo
+    conn = sqlite3.connect("storico.db")
+    c = conn.cursor()
+    c.execute("SELECT id FROM elementi_notificati WHERE id = ?", (identificativo_norm,))
+    trovato = c.fetchone() is not None
+    conn.close()
+    return trovato
+
+def registra_elemento(identificativo, tipologia='bando'):
+    identificativo_norm = normalizza_url(identificativo) if identificativo.startswith('http') else identificativo
+    conn = sqlite3.connect("storico.db")
+    c = conn.cursor()
+    c.execute("INSERT OR IGNORE INTO elementi_notificati (id, tipologia) VALUES (?, ?)", (identificativo_norm, tipologia))
+    conn.commit()
+    conn.close()
+
+def notifiche_inviate_oggi():
+    conn = sqlite3.connect("storico.db")
+    c = conn.cursor()
+    inizio_giornata = datetime.now().strftime('%Y-%m-%d 00:00:00')
+    c.execute("""
+        SELECT COUNT(*) FROM elementi_notificati 
+        WHERE data_inserimento >= ? 
+          AND tipologia = 'notizia_o_bando'
+    """, (inizio_giornata,))
+    conteggio = c.fetchone()[0]
+    conn.close()
+    return conteggio
+
+def puo_pubblicare_su_linkedin():
+    """Limite massimo di 3 post su LinkedIn negli ultimi 7 giorni."""
+    conn = sqlite3.connect("storico.db")
+    c = conn.cursor()
+    sette_giorni_fa = (datetime.now() - timedelta(days=7)).strftime('%Y-%m-%d %H:%M:%S')
+    c.execute("""
+        SELECT COUNT(*) FROM log_social
+        WHERE piattaforma = 'linkedin' AND data_inserimento >= ?
+    """, (sette_giorni_fa,))
+    conteggio = c.fetchone()[0]
+    conn.close()
+    return conteggio < 3
+
+def registra_post_social(piattaforma):
+    conn = sqlite3.connect("storico.db")
+    c = conn.cursor()
+    c.execute("INSERT INTO log_social (piattaforma) VALUES (?)", (piattaforma,))
+    conn.commit()
+    conn.close()
+
+def salva_scheda_archivio(id_scheda, titolo, target, testo_scheda):
+    conn = sqlite3.connect("storico.db")
+    c = conn.cursor()
+    c.execute("""
+        INSERT OR REPLACE INTO archivio_schede (id, titolo, target, testo_scheda)
+        VALUES (?, ?, ?, ?)
+    """, (id_scheda, titolo, target, testo_scheda))
+    conn.commit()
+    conn.close()
+
+def cerca_archivio(query_testo, limite=2):
+    conn = sqlite3.connect("storico.db")
+    c = conn.cursor()
+    param = f"%{query_testo.lower()}%"
+    c.execute("""
+        SELECT titolo, testo_scheda FROM archivio_schede
+        WHERE LOWER(titolo) LIKE ? OR LOWER(testo_scheda) LIKE ?
+        ORDER BY data_inserimento DESC LIMIT ?
+    """, (param, param, limite))
+    risultati = c.fetchall()
+    conn.close()
+    return risultati
+
+def leggi_stato_bot(chiave, default="0"):
+    conn = sqlite3.connect("storico.db")
+    c = conn.cursor()
+    c.execute("SELECT valore FROM stato_bot WHERE chiave = ?", (chiave,))
+    riga = c.fetchone()
+    conn.close()
+    return riga[0] if riga else default
+
+def scrivi_stato_bot(chiave, valore):
+    conn = sqlite3.connect("storico.db")
+    c = conn.cursor()
+    c.execute("INSERT OR REPLACE INTO stato_bot (chiave, valore) VALUES (?, ?)", (chiave, str(valore)))
+    conn.commit()
+    conn.close()
+
+# -------------------------------------------------------------
+# TRASMISSIONE TELEGRAM
+# -------------------------------------------------------------
+def invia_telegram(chat_id, testo, reply_markup=None):
+    token = str(TELEGRAM_BOT_TOKEN).strip()
+    url_api = f"https://api.telegram.org/bot{token}/sendMessage"
+    url_api = re.sub(r'\[.*?\]\((.*?)\)', r'\1', url_api).replace("[", "").replace("]", "")
+
+    payload = {
+        "chat_id": chat_id,
+        "text": testo,
+        "parse_mode": "Markdown",
+        "disable_web_page_preview": True
+    }
+    if reply_markup:
+        payload["reply_markup"] = reply_markup
+
+    try:
+        r = requests.post(url_api, json=payload, timeout=15)
+        if r.status_code != 200:
+            payload.pop("parse_mode", None)
+            r2 = requests.post(url_api, json=payload, timeout=15)
+            print(f"    [Telegram] Fallback testo normale su {chat_id} (Status: {r2.status_code})")
+        else:
+            print(f"    [Telegram OK] Recapitato su {chat_id}")
+    except Exception as e:
+        print(f"    [Telegram ERRORE] {e}")
+
+# -------------------------------------------------------------
+# BOT BIDIREZIONALE: COMANDI INTERATTIVI
+# -------------------------------------------------------------
+def elabora_comandi_telegram_in_arrivo():
+    token = str(TELEGRAM_BOT_TOKEN).strip()
+    last_update_id = int(leggi_stato_bot("last_telegram_update_id", "0"))
+    url = f"https://api.telegram.org/bot{token}/getUpdates?offset={last_update_id + 1}&timeout=5"
+
+    try:
+        r = requests.get(url, timeout=10)
+        if r.status_code != 200:
+            return
+        aggiornamenti = r.json().get("result", [])
+        if not aggiornamenti:
+            return
+
+        max_id = last_update_id
+        for upd in aggiornamenti:
+            upd_id = upd.get("update_id", 0)
+            if upd_id > max_id:
+                max_id = upd_id
+
+            msg = upd.get("message", {})
+            testo = msg.get("text", "").strip()
+            chat_id = msg.get("chat", {}).get("id")
+            if not testo or not chat_id:
+                continue
+
+            if testo.startswith("/start") or testo.startswith("/help"):
+                guida = (
+                    "⚡ *DESK ENERGETICO ENERTEKNO & OBIETTIVO AMBIENTE*\n\n"
+                    "Comandi disponibili:\n"
+                    "🔍 `/cerca <parola>` : cerca bandi e misure archiviate (es. `/cerca bess`, `/cerca conto termico`)\n"
+                    "🔧 `/contotermico` : checklist procedure e adempimenti Conto Termico 3.0 per installatori\n"
+                    "📞 `/contatti` : recapiti diretti per consulenza su pratiche GSE/ENEA e diagnosi"
+                )
+                invia_telegram(chat_id, guida)
+
+            elif testo.startswith("/cerca"):
+                termine = testo.replace("/cerca", "").strip()
+                if not termine:
+                    invia_telegram(chat_id, "⚠️ Indica cosa cercare. Esempio: `/cerca pompe di calore`")
+                else:
+                    risultati = cerca_archivio(termine, limite=2)
+                    if not risultati:
+                        invia_telegram(chat_id, f"Nessuna scheda trovata per: *{termine}*.")
+                    else:
+                        for _, corpo in risultati:
+                            invia_telegram(chat_id, f"{corpo[:1200]}")
+
+            elif testo.startswith("/contotermico"):
+                g = random.choice(GUIDE_CONTO_TERMICO_INSTALLATORI)
+                scheda_ct = (
+                    f"🔧 *{g['titolo']}*\n\n"
+                    f"📋 *Regola operativa:*\n{g['procedura']}\n\n"
+                    f"✅ *Adempimenti obbligatori:*\n{g['adempimenti']}\n\n"
+                    f"💼 *Consulenza Enertekno:*\n{g['gancio_consulenza']}"
+                )
+                testo_wa = quote(f"Salve Enertekno, vorrei supporto tecnico su una pratica Conto Termico: {g['titolo']}")
+                tastiera = {
+                    "inline_keyboard": [
+                        [{"text": "💬 Richiedi Consulenza Pratica GSE", "url": f"https://wa.me/{WHATSAPP_NUMERO}?text={testo_wa}"}]
+                    ]
+                }
+                invia_telegram(chat_id, scheda_ct, reply_markup=tastiera)
+
+            elif testo.startswith("/contatti"):
+                recapito = (
+                    "📞 *DESK TECNICO ENERTEKNO & OBIETTIVO AMBIENTE*\n\n"
+                    f"💬 WhatsApp Consulenza Pratiche: +{WHATSAPP_NUMERO}\n"
+                    "✉️ Email: desk@enertekno.it | sostenibilita@obiettivoambiente.com"
+                )
+                invia_telegram(chat_id, recapito)
+
+        scrivi_stato_bot("last_telegram_update_id", max_id)
+    except Exception:
+        pass
+
+# -------------------------------------------------------------
+# PRE-FILTRO LOCALE STRETTO
+# -------------------------------------------------------------
+def ha_attinenza_stretta(titolo, testo):
+    contenuto = (titolo + " " + testo).lower()
+
+    if any(esclusa in contenuto for esclusa in PAROLE_ESCLUSIONE):
+        return False
+
+    ha_tema_core = any(core in contenuto for core in PAROLE_CORE_ENERGIA)
+    if not ha_tema_core:
+        return False
+
+    ha_contesto = any(ctx in contenuto for ctx in PAROLE_CONTESTO_NORMATIVO)
+    return ha_contesto
+
+# -------------------------------------------------------------
+# RACCOLTA FONTI MAPPATE
+# -------------------------------------------------------------
+def estrai_novita_fonti():
+    novita_prioritarie = []
+    novita_secondarie = []
+
+    siti_prioritari = [
+        {"url": "https://www.gse.it/servizi-per-te/efficienza-energetica/conto-termico", "fonte": "GSE - Conto Termico"},
+        {"url": "https://www.gse.it/servizi-per-te/attuazione-misure-pnrr/transizione-5-0", "fonte": "GSE - Transizione 5.0"},
+        {"url": "https://www.gse.it/media/avvisi", "fonte": "GSE - Avvisi & Regole Operative"},
+        {"url": "https://www.mase.gov.it/bandi", "fonte": "MASE - Bandi & Decreti Energia"},
+        {"url": "https://www.mimit.gov.it/it/notizie-stampa", "fonte": "MIMIT - Incentivi & Transizione Imprese"},
+        {"url": "https://www.arera.it/atti-e-provvedimenti/delibere", "fonte": "ARERA - Normativa Tecnica & Reti"},
+        {"url": "https://www.incentivi.gov.it/it/catalogo", "fonte": "Incentivi.gov.it - Catalogo Nazionale"},
+        {"url": "https://www.unioncamere.gov.it/comunicazione/primo-piano", "fonte": "Unioncamere - Bandi Voucher CCIAA"},
+        {"url": "https://bur.regione.veneto.it/", "fonte": "BUR Regione Veneto"},
+        {"url": "https://consultazioneburl.servizirl.it/", "fonte": "BURL Regione Lombardia"},
+        {"url": "https://bur.regione.emilia-romagna.it/", "fonte": "BURERT Emilia-Romagna"},
+        {"url": "https://www.provincia.treviso.it/index.php/it/bandi-concorsi-e-avvisi/bandi-di-gara", "fonte": "Provincia di Treviso - Bandi"},
+        {"url": "https://www.tb.camcom.gov.it/bandi-e-contributi/", "fonte": "CCIAA Treviso-Belluno"},
+        {"url": "https://bandi.regione.veneto.it/", "fonte": "Regione Veneto - Bandi"},
+        {"url": "https://bandi.regione.lombardia.it/servizi/servizio/catalogo", "fonte": "Regione Lombardia - Bandi"},
+        {"url": "https://imprese.regione.emilia-romagna.it/opportunita", "fonte": "Regione Emilia-Romagna - Bandi"}
+    ]
+
+    for sito in siti_prioritari:
         try:
-            with open(STORICO_FILE, "r", encoding="utf-8") as f:
-                data = json.load(f)
-                if isinstance(data, list):
-                    return {"pubblicati": data, "linkedin_log": []}
-                return data
-        except Exception as e:
-            print(f"[WARN] Errore lettura storico: {e}")
-    return {"pubblicati": [], "linkedin_log": []}
+            r = requests.get(sito['url'], headers={'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)'}, timeout=10)
+            soup = BeautifulSoup(r.text, 'html.parser')
+            trovati = 0
+            for a in soup.find_all('a', href=True):
+                href = a['href']
+                testo = a.get_text(strip=True)
+                stringa_controllo = (href + " " + testo).lower()
 
+                if any(ex in stringa_controllo for ex in PAROLE_ESCLUSIONE):
+                    continue
 
-def salva_storico(storico):
-    storico["pubblicati"] = storico["pubblicati"][-300:]
-    storico["linkedin_log"] = storico["linkedin_log"][-50:]
-    with open(STORICO_FILE, "w", encoding="utf-8") as f:
-        json.dump(storico, f, ensure_ascii=False, indent=2)
+                if len(testo) > 12 and any(k in stringa_controllo for k in [
+                    'efficienza energetica', 'transizione energetica', 'bess',
+                    'fotovolt', 'pompa di calore', 'pompe di calore', 'conto termico',
+                    'accumulo', 'batterie', 'transizione 5.0', 'cer', 'diagnosi energetica',
+                    'legge di bilancio', 'manovra', 'bando', 'contribut', 'voucher', 'incentiv'
+                ]):
+                    if href.startswith('/'):
+                        href = urljoin(sito['url'], href)
+                    elif not href.startswith('http'):
+                        continue
 
-
-def puo_pubblicare_su_linkedin(storico):
-    ora = datetime.now(timezone.utc)
-    sette_giorni_fa = ora - timedelta(days=7)
-    post_recenti = []
-    for ts in storico.get("linkedin_log", []):
-        try:
-            dt = datetime.fromisoformat(ts)
-            if dt > sette_giorni_fa:
-                post_recenti.append(ts)
+                    novita_prioritarie.append({
+                        "id": href,
+                        "titolo": testo,
+                        "link": href,
+                        "fonte": sito['fonte']
+                    })
+                    trovati += 1
+                    if trovati >= 8:
+                        break
         except Exception:
-            continue
-    storico["linkedin_log"] = post_recenti
-    return len(post_recenti) < 3
+            pass
 
+    feed_rss = [
+        {"url": "https://www.mimit.gov.it/it/incentivi?format=feed&type=rss", "fonte": "MIMIT - Incentivi"},
+        {"url": "https://www.gse.it/_layouts/15/GSE_RSS/RSSNewsDati.aspx", "fonte": "GSE - News Operative"},
+        {"url": "https://www.enea.it/it/stampa/news/RSS", "fonte": "ENEA - Efficienza Energetica"},
+        {"url": "https://www.mef.gov.it/rss.xml", "fonte": "MEF - Legge di Bilancio & Fisco"},
+        {"url": "https://www.qualenergia.it/feed/", "fonte": "QualEnergia - Normativa & Mercato"},
+        {"url": "https://www.gazzettaufficiale.it/rss/SG", "fonte": "Gazzetta Ufficiale"}
+    ]
 
-# ==========================================
-# GENERAZIONE TESTI CON GEMINI
-# ==========================================
-def genera_contenuti_social(titolo, sommario, link):
-    if not GEMINI_API_KEY:
-        raise ValueError("GEMINI_API_KEY mancante.")
+    for feed in feed_rss:
+        try:
+            dati = feedparser.parse(feed['url'])
+            for voce in dati.entries[:6]:
+                if hasattr(voce, 'link'):
+                    novita_secondarie.append({
+                        "id": voce.link,
+                        "titolo": getattr(voce, 'title', 'Aggiornamento'),
+                        "link": voce.link,
+                        "fonte": feed['fonte']
+                    })
+        except Exception:
+            pass
+
+    return novita_prioritarie + novita_secondarie
+
+# -------------------------------------------------------------
+# DOWNLOAD PDF ED ESTRAZIONE PAGINA
+# -------------------------------------------------------------
+def scarica_primo_pdf(allegati, max_bytes=4*1024*1024):
+    for doc in allegati:
+        url_file = doc.get("url", "")
+        if url_file.lower().endswith(".pdf") or "pdf" in url_file.lower():
+            try:
+                r = requests.get(url_file, headers={'User-Agent': 'Mozilla/5.0'}, stream=True, timeout=12)
+                if r.status_code == 200:
+                    contenuto = bytearray()
+                    for chunk in r.iter_content(chunk_size=65536):
+                        contenuto.extend(chunk)
+                        if len(contenuto) > max_bytes:
+                            break
+                    return bytes(contenuto), doc.get("nome", "Disciplinare")
+            except Exception:
+                return None, None
+    return None, None
+
+def analizza_pagina(url):
+    try:
+        r = requests.get(url, headers={'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)'}, timeout=10)
+        soup = BeautifulSoup(r.text, 'html.parser')
+        
+        allegati = []
+        for a in soup.find_all('a', href=True):
+            href = a['href']
+            label = a.get_text(strip=True)
+            if href.lower().endswith('.pdf') or any(k in href.lower() for k in ['allegat', 'decreto', 'guida', 'faq', 'disciplinare']):
+                if href.startswith('/'):
+                    href = urljoin(url, href)
+                allegati.append({"nome": label or "Scarica Documento", "url": href})
+
+        for s in soup(['script', 'style', 'nav', 'footer', 'header']):
+            s.extract()
+
+        testo = " ".join(soup.stripped_strings)
+        return testo[:15000], allegati[:4]
+    except Exception:
+        return "", []
+
+# -------------------------------------------------------------
+# VALUTAZIONE AI RIGOROSA + TESTI SOCIAL (LINKEDIN & FACEBOOK)
+# -------------------------------------------------------------
+def valuta_documento_con_ai(titolo, fonte, testo, allegati):
+    pdf_bytes, nome_pdf = scarica_primo_pdf(allegati)
+
+    prompt = f"""
+    Sei il Direttore Tecnico e Commerciale di Enertekno (consulenza energetica, fotovoltaico, BESS, pompe di calore, Conto Termico, Transizione 5.0).
+    Devi filtrare con RIGORE ESTREMO le notizie e tradurre solo quelle davvero rilevanti in schede chiare per i canali Telegram e nei post social per LinkedIn e Facebook EnerTekno.
+
+    Fonte: {fonte}
+    Titolo: {titolo}
+    Allegati: {json.dumps(allegati)}
+    Testo:
+    {testo}
+
+    CRITERI TASSATIVI DI AMMISSIONE (SE NON RIENTRA QUI, RISPONDI {{"pertinente": false}}):
+1. TEMI AMMESSI:
+  - Efficienza energetica (inclusa efficienza energetica nei processi produttivi / industriali).
+  - Transizione energetica (Transizione 5.0, CER).
+  - BESS (sistemi di accumulo elettrochimico / batterie).
+  - Fotovoltaico e Pompe di calore.
+  - Conto Termico (2.0 / 3.0) e relative procedure/adempimenti GSE.
+  - Bandi, incentivi e normative tecniche di riferimento (CEI, UNI, GSE, ENEA, ARERA).
+  - Legge di Bilancio / Manovra: SOLO nella parte dedicata agli aiuti/detrazioni/incentivi alle imprese e ai cittadini/famiglie in materia di efficienza energetica, transizione energetica, pompe di calore, fotovoltaico, BESS.
+2. ESCLUSIONE ASSOLUTA (pertinente: false):
+  - Infrastrutture pubbliche (strade, ponti, ferrovie, porti, aeroporti, dighe, acquedotti, trasporto pubblico, lavori stradali).
+  - Notizie politiche generiche, cronaca, geopolitica o temi ambientali privi di risvolti impiantistici, normativi o agevolativi.
+
+    REGOLE DI STILE E CANALI:
+- Linguaggio chiaro, zero burocratese.
+- Se è una bozza di Legge di Bilancio / DDL non ancora approvato in via definitiva, imposta categoria = "ANTICIPAZIONE_MANOVRA".
+- SPECIFICO PER IL CANALE "INSTALLATORI":
+      Focus massimo su procedure, vincoli tecnici e adempimenti pratici (es. Portaltermico GSE, 60 giorni fine lavori, catalogo apparecchi, obbligo abbinamento FV+BESS a pompa di calore nel Conto Termico 3.0, diagnosi/APE, pratiche ENEA) formulati per spingere l'installatore a chiedere consulenza tecnica a Enertekno per gestire la pratica del suo cliente.
+- SPECIFICO PER "LINKEDIN_POST" (solo a nome EnerTekno):
+      Post B2B autorevole di massimo 1.100 caratteri. NON INSERIRE ALCUN LINK (né http, né https, né www) nel corpo del post. Chiudi con una domanda aperta e la frase "Trovi il link alla fonte ufficiale nel primo commento 👇" + 3-4 hashtag (#EnerTekno #EfficienzaEnergetica #ContoTermico #Transizione50).
+- SPECIFICO PER "FACEBOOK_POST" (solo per Pagina aziendale EnerTekno):
+      Post divulgativo ma professionale (max 900 caratteri) con CTA conversazionale ("Scrivici nei commenti o su WhatsApp al +{WHATSAPP_NUMERO} per una prima valutazione tecnica con i consulenti EnerTekno"). Non inserire l'URL nel testo perché viene allegato automaticamente.
+
+    Smistamento target Telegram:
+- Se bando/incentivo solo per PRIVATI o FAMIGLIE (no imprese): compila SOLO "INSTALLATORI" e "PROFESSIONISTI".
+- Se per IMPRESE / PROCESSI PRODUTTIVI / MANOVRA / CONTO TERMICO: compila "PMI", "INSTALLATORI", "PROFESSIONISTI".
+- Se specificatamente per PA (escluso infrastrutture pubbliche): compila "ENTI".
+
+    Compila il JSON:
+    {{
+      "pertinente": true,
+      "categoria": "ANTICIPAZIONE_MANOVRA" oppure "INCENTIVO_IMPRESE" oppure "INCENTIVO_PRIVATI_FAMIGLIE" oppure "PROCEDURA_CONTO_TERMICO_NORMATIVA",
+      "titolo_efficace": "TITOLO BREVE IN MAIUSCOLO CON TEMA E VANTAGGIO",
+      "linkedin_post": "Testo completo del post LinkedIn senza alcun link",
+      "facebook_post": "Testo completo del post Facebook per la Pagina EnerTekno",
+      "schede": {{
+        "PMI": {{
+          "sintesi_vantaggio": "Cosa prevede l'incentivo o la norma in modo chiaro",
+          "esempio_rientro": "Impatto economico stimato o risparmio sui costi energetici",
+          "chi_accede_in_chiaro": "Chi può accedere (imprese, processi produttivi, famiglie, ecc.)",
+          "come_funziona_sportello": "Modalità di accesso e scadenza",
+          "cosa_fare_ora": "Passo pratico da fare subito"
+        }},
+        "INSTALLATORI": {{
+          "opportunita_cantieri": "Tecnologie coinvolte (Pompe di calore, Fotovoltaico, BESS, ecc.) e vantaggi per il cliente",
+          "procedure_adempimenti_ct": "Dettaglio pratico su procedure, vincoli tecnici e adempimenti (es. Portaltermico GSE, tempistiche 60gg, asseverazioni, diagnosi/APE, requisiti tecnici) per non perdere l'agevolazione",
+          "leva_consulenza": "Perché conviene affidare la pratica a Enertekno prima di chiudere il preventivo col cliente",
+          "scadenza": "Termini operativi"
+        }},
+        "PROFESSIONISTI": {{
+          "quadro_normativo": "Riferimento normativo tecnico (Decreto, Regole GSE, Delibera ARERA, Norma CEI/UNI)",
+          "perizie_asseverazioni": "Requisiti di diagnosi energetica, APE, asseverazioni e calcolo risparmi",
+          "cumulo_incentivi": "Regole di cumulabilità o incompatibilità",
+          "scadenza": "Scadenze"
+        }},
+        "ENTI": {{
+          "opportunita_pa": "Incentivo per efficienza energetica edifici pubblici",
+          "azione_rup": "Adempimenti per l'Ufficio Tecnico",
+          "scadenza": "Scadenza"
+        }}
+      }},
+      "documenti_utili": [{{"nome": "Nome file", "url": "https://..."}}]
+    }}
+    """
 
     client = genai.Client(api_key=GEMINI_API_KEY)
 
-    prompt = f"""
-Sei il consulente senior di EnerTekno (società specializzata in efficienza energetica, Conto Termico, Transizione 5.0, impianti fotovoltaici, pompe di calore e incentivi per imprese).
-Analizza questa notizia di settore e genera 3 testi distinti esclusivamente a nome di EnerTekno in formato JSON puro (senza markdown ```json):
+    parti_contenuto = []
+    if pdf_bytes:
+        parti_contenuto.append(types.Part.from_bytes(data=pdf_bytes, mime_type="application/pdf"))
+        prompt += f"\n[Nota: analizza con priorità i requisiti tecnici del PDF '{nome_pdf}']"
+    parti_contenuto.append(prompt)
 
-NOTIZIA:
-Titolo: {titolo}
-Sintesi: {sommario}
-Link fonte: {link}
+    for mod in MODELLI_DISPONIBILI:
+        try:
+            print(f"    [AI] Valutazione stretta con {mod}...")
+            response = client.models.generate_content(
+                model=mod,
+                contents=parti_contenuto,
+                config=types.GenerateContentConfig(response_mime_type="application/json"),
+            )
+            raw_text = response.text.strip()
+            time.sleep(14)
+            return json.loads(raw_text)
+        except Exception as e:
+            err = str(e)
+            if "RESOURCE_EXHAUSTED" in err and ("9h" in err or "quotaId" in err):
+                continue
+            elif "429" in err or "quota" in err.lower():
+                time.sleep(45)
+                continue
+            else:
+                continue
 
-REGOLE RIGIDE PER I 3 CAMPI JSON:
-1. "telegram":
-   - Tono tecnico, chiaro e concreto per imprenditori e professionisti.
-   - Usa formattazione HTML semplice (<b>, <i>).
-   - Spiega in 4-5 righe cosa cambia e qual è l'opportunità pratica per le aziende.
-   - Chiudi con:
-     🔗 <a href="{link}">Approfondisci la fonte</a>
-     💬 Vuoi verificare l'impatto sulla tua azienda? <a href="{WHATSAPP_LINK}">Scrivici su WhatsApp per una valutazione tecnica con EnerTekno</a>
+    return {"pertinente": False}
 
-2. "linkedin_post":
-   - Post B2B autorevole firmato EnerTekno di massimo 1.100 caratteri.
-   - NON INSERIRE ALCUN LINK (né http, né https, né www) nel testo del post.
-   - Inizia con un gancio forte sul problema/opportunità per le PMI o aziende energivore.
-   - Spiega l'impatto pratico della novità con elenchi puntati puliti.
-   - Chiudi con una domanda aperta per stimolare i commenti e la frase: "Trovi il link alla fonte ufficiale nel primo commento 👇" seguito da 3-4 hashtag pertinenti (#EnerTekno #EfficienzaEnergetica #ContoTermico #Transizione50).
+# -------------------------------------------------------------
+# DISPATCH 5 CANALI TELEGRAM
+# -------------------------------------------------------------
+def inoltra_a_canali(dati, url_fonte, fonte_originale):
+    schede = dati.get("schede", {})
+    categoria = dati.get("categoria", "INCENTIVO_IMPRESE")
+    titolo_box = dati.get("titolo_efficace", "AGGIORNAMENTO EFFICIENZA ENERGETICA").upper()
+    allegati = dati.get("documenti_utili", [])
 
-3. "facebook_post":
-   - Post divulgativo ma professionale per la Pagina aziendale EnerTekno (max 900 caratteri).
-   - Spiega il vantaggio concreto per aziende e privati interessati.
-   - Chiudi con una call to action conversazionale ("Scrivici nei commenti o su WhatsApp per una prima valutazione tecnica con i consulenti EnerTekno") e inserisci su nuova riga:
-     Fonte ufficiale: {link}
+    allegati_str = ""
+    if allegati:
+        allegati_str = "\n📄 *Documenti ufficiali:*\n" + "".join(
+            f"• [{doc.get('nome', 'Scarica file')}]({doc.get('url')})\n" for doc in allegati
+        )
 
-Restituisci SOLO un oggetto JSON valido con le chiavi: "telegram", "linkedin_post", "facebook_post".
-"""
+    avviso_bozza = ""
+    if categoria == "ANTICIPAZIONE_MANOVRA":
+        avviso_bozza = (
+            "⚠️ *NOTA: PROPOSTA LEGGE DI BILANCIO (NON ANCORA DEFINITIVA)*\n"
+            "_Misura inserita nella manovra in discussione: attendere l'approvazione definitiva prima di avviare i lavori._\n\n"
+        )
 
-    response = client.models.generate_content(
-        model="gemini-2.5-flash",
-        contents=prompt,
-    )
+    # 1A. CANALE DIRETTO ENERTEKNO - PMI & PROCESSI PRODUTTIVI
+    if "PMI" in schede and CANALI.get("PMI_ENERTEKNO"):
+        s = schede["PMI"]
+        msg_ek = (
+            f"⚡ *{titolo_box}*\n"
+            f"_{fonte_originale}_\n\n"
+            f"{avviso_bozza}"
+            f"💰 *Cosa prevede:*\n"
+            f"{s.get('sintesi_vantaggio')}\n\n"
+            f"📈 *Impatto economico & ROI:*\n"
+            f"{s.get('esempio_rientro')}\n\n"
+            f"🏭 *Chi può accedere:*\n"
+            f"{s.get('chi_accede_in_chiaro')}\n\n"
+            f"⏱ *Modalità & Scadenza:*\n"
+            f"{s.get('come_funziona_sportello')}\n\n"
+            f"🎯 *Cosa fare subito:*\n"
+            f"{s.get('cosa_fare_ora')}\n"
+            f"{allegati_str}\n"
+            f"#Enertekno #EfficienzaEnergetica #Fotovoltaico #BESS"
+        )
+        testo_wa_ek = quote(f"Salve Enertekno, vorrei una verifica per: {titolo_box}")
+        tastiera_ek = {
+            "inline_keyboard": [
+                [{"text": "💬 Richiedi Studio di Fattibilità", "url": f"https://wa.me/{WHATSAPP_NUMERO}?text={testo_wa_ek}"}],
+                [{"text": "🌐 Fonte Ufficiale", "url": url_fonte}]
+            ]
+        }
+        invia_telegram(CANALI["PMI_ENERTEKNO"], msg_ek, reply_markup=tastiera_ek)
+        salva_scheda_archivio(url_fonte + "_PMI", titolo_box, "PMI", msg_ek)
 
-    testo_pulito = response.text.strip()
-    if testo_pulito.startswith("```"):
-        testo_pulito = testo_pulito.strip("`")
-        if testo_pulito.startswith("json"):
-            testo_pulito = testo_pulito[4:].strip()
+    # 1B. CANALE OBIETTIVO AMBIENTE
+    if "PMI" in schede and CANALI.get("OBIETTIVO_AMBIENTE"):
+        s = schede["PMI"]
+        msg_oa = (
+            f"🏢 *OBIETTIVO AMBIENTE | SPORTELLO ENERGIA*\n\n"
+            f"⚡ *{titolo_box}*\n"
+            f"_{fonte_originale}_\n\n"
+            f"{avviso_bozza}"
+            f"💶 *Agevolazione / Novità:*\n"
+            f"{s.get('sintesi_vantaggio')}\n\n"
+            f"🏭 *Destinatari:*\n"
+            f"{s.get('chi_accede_in_chiaro')}\n\n"
+            f"📈 *Valutazione economica:*\n"
+            f"{s.get('esempio_rientro')}\n\n"
+            f"⏱ *Tempistiche:*\n"
+            f"{s.get('come_funziona_sportello')}\n\n"
+            f"⚖️ *Indicazione operativa:*\n"
+            f"{s.get('cosa_fare_ora')}\n"
+            f"{allegati_str}\n"
+            f"#ObiettivoAmbiente #TransizioneEnergetica #Efficienza"
+        )
+        testo_wa_oa = quote(f"Salve Obiettivo Ambiente, vorrei supporto tecnico per: {titolo_box}")
+        tastiera_oa = {
+            "inline_keyboard": [
+                [{"text": "💬 Chiedi al Desk Energia", "url": f"https://wa.me/{WHATSAPP_NUMERO}?text={testo_wa_oa}"}],
+                [{"text": "🌐 Fonte Ufficiale", "url": url_fonte}]
+            ]
+        }
+        invia_telegram(CANALI["OBIETTIVO_AMBIENTE"], msg_oa, reply_markup=tastiera_oa)
 
-    return json.loads(testo_pulito)
+    # 2. CANALE INSTALLATORI (FOCUS CONTO TERMICO, PROCEDURE & CONSULENZA)
+    if "INSTALLATORI" in schede and CANALI.get("INSTALLATORI"):
+        s = schede["INSTALLATORI"]
+        msg_inst = (
+            f"🔧 *FOCUS INSTALLATORI | PROCEDURE & AGEVOLAZIONI*\n\n"
+            f"📌 *{titolo_box}*\n"
+            f"_{fonte_originale}_\n\n"
+            f"{avviso_bozza}"
+            f"⚙️ *Impianti & Opportunità:*\n"
+            f"{s.get('opportunita_cantieri')}\n\n"
+            f"📋 *Procedure e Adempimenti (Conto Termico / GSE / ENEA):*\n"
+            f"{s.get('procedure_adempimenti_ct')}\n\n"
+            f"💼 *Supporto Pratiche & Consulenza Enertekno:*\n"
+            f"{s.get('leva_consulenza')}\n\n"
+            f"⏳ *Scadenze:* {s.get('scadenza')}\n"
+            f"{allegati_str}\n"
+            f"#ContoTermico #Installatori #PompeDiCalore #Fotovoltaico #BESS"
+        )
+        testo_wa_inst = quote(f"Salve Enertekno, vorrei una consulenza sulle pratiche/adempimenti per: {titolo_box}")
+        tastiera_inst = {
+            "inline_keyboard": [
+                [{"text": "💬 Richiedi Consulenza Pratica GSE/ENEA", "url": f"https://wa.me/{WHATSAPP_NUMERO}?text={testo_wa_inst}"}],
+                [{"text": "🌐 Regole & Fonte Ufficiale", "url": url_fonte}]
+            ]
+        }
+        invia_telegram(CANALI["INSTALLATORI"], msg_inst, reply_markup=tastiera_inst)
+        salva_scheda_archivio(url_fonte + "_INST", titolo_box, "INSTALLATORI", msg_inst)
 
+    # 3. CANALE PROFESSIONISTI
+    if "PROFESSIONISTI" in schede and CANALI.get("PROFESSIONISTI"):
+        s = schede["PROFESSIONISTI"]
+        msg_prof = (
+            f"📐 *NORMATIVA TECNICA & ASSEVERAZIONI*\n\n"
+            f"📌 *{titolo_box}*\n"
+            f"_{fonte_originale}_\n\n"
+            f"{avviso_bozza}"
+            f"⚖️ *Riferimento tecnico/normativo:*\n"
+            f"{s.get('quadro_normativo')}\n\n"
+            f"📑 *Diagnosi, APE & Asseverazioni:*\n"
+            f"{s.get('perizie_asseverazioni')}\n\n"
+            f"🔄 *Cumulabilità:* {s.get('cumulo_incentivi')}\n"
+            f"⏳ *Scadenze:* {s.get('scadenza')}\n"
+            f"{allegati_str}\n"
+            f"#NormativaTecnica #DiagnosiEnergetica #Asseverazioni"
+        )
+        testo_wa_prof = quote(f"Salve Enertekno, vorrei confrontarmi sugli adempimenti tecnici per: {titolo_box}")
+        tastiera_prof = {
+            "inline_keyboard": [
+                [{"text": "💬 Collabora con il Desk Tecnico", "url": f"https://wa.me/{WHATSAPP_NUMERO}?text={testo_wa_prof}"}],
+                [{"text": "🌐 Testo Ufficiale", "url": url_fonte}]
+            ]
+        }
+        invia_telegram(CANALI["PROFESSIONISTI"], msg_prof, reply_markup=tastiera_prof)
 
-# ==========================================
-# PUBBLICAZIONE TELEGRAM
-# ==========================================
-def invia_telegram(testo):
-    if not TELEGRAM_TOKEN or not CHAT_ID:
-        print("[SKIP] Credenziali Telegram non configurate.")
-        return False
+    # 4. CANALE ENTI
+    if "ENTI" in schede and CANALI.get("ENTI"):
+        s = schede["ENTI"]
+        msg_enti = (
+            f"🏛 *EFFICIENZA ENERGETICA EDIFICI PA*\n\n"
+            f"📌 *{titolo_box}*\n"
+            f"_{fonte_originale}_\n\n"
+            f"{avviso_bozza}"
+            f"💶 *Misura:*\n"
+            f"{s.get('opportunita_pa')}\n\n"
+            f"⏱ *Indicazioni RUP:*\n"
+            f"{s.get('azione_rup')}\n\n"
+            f"⏳ *Scadenza:* {s.get('scadenza')}\n"
+            f"{allegati_str}\n"
+            f"#EfficienzaPA #ContoTermicoPA"
+        )
+        testo_wa_enti = quote(f"Salve Enertekno, chiediamo supporto RUP per: {titolo_box}")
+        tastiera_enti = {
+            "inline_keyboard": [
+                [{"text": "💬 Assistenza RUP WhatsApp", "url": f"https://wa.me/{WHATSAPP_NUMERO}?text={testo_wa_enti}"}],
+                [{"text": "🌐 Fonte Istituzionale", "url": url_fonte}]
+            ]
+        }
+        invia_telegram(CANALI["ENTI"], msg_enti, reply_markup=tastiera_enti)
 
-    url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage"
-    payload = {
-        "chat_id": CHAT_ID,
-        "text": testo,
-        "parse_mode": "HTML",
-        "disable_web_page_preview": False
-    }
-    resp = requests.post(url, json=payload, timeout=20)
-    if resp.status_code == 200:
-        print("[OK] Pubblicato su Telegram.")
-        return True
-    print(f"[ERRORE] Telegram ({resp.status_code}): {resp.text}")
-    return False
-
-
-# ==========================================
-# PUBBLICAZIONE LINKEDIN (AUTO-URN + ZERO-LINK)
-# ==========================================
+# -------------------------------------------------------------
+# PUBBLICAZIONE LINKEDIN (AUTO-URN + ZERO-LINK + 1° COMMENTO)
+# -------------------------------------------------------------
 def ottieni_linkedin_urn(headers):
     if LINKEDIN_PERSON_URN:
         return LINKEDIN_PERSON_URN
-    resp = requests.get("https://api.linkedin.com/v2/userinfo", headers=headers, timeout=15)
-    if resp.status_code == 200:
-        sub = resp.json().get("sub")
-        if sub:
-            urn = f"urn:li:person:{sub}"
-            print(f"[INFO] URN LinkedIn ricavato automaticamente: {urn}")
-            return urn
-    print(f"[ERRORE] Impossibile ricavare URN LinkedIn ({resp.status_code}): {resp.text}")
+    try:
+        resp = requests.get("https://api.linkedin.com/v2/userinfo", headers=headers, timeout=15)
+        if resp.status_code == 200:
+            sub = resp.json().get("sub")
+            if sub:
+                return f"urn:li:person:{sub}"
+    except Exception as e:
+        print(f"    [LinkedIn URN ERRORE] {e}")
     return None
 
-
 def pubblica_linkedin(testo_post, link_fonte):
-    if not LINKEDIN_ACCESS_TOKEN:
-        print("[SKIP] LINKEDIN_ACCESS_TOKEN non configurato.")
+    if not LINKEDIN_ACCESS_TOKEN or not testo_post:
+        return False
+    if not puo_pubblicare_su_linkedin():
+        print("    [LinkedIn SKIP] Limite massimo di 3 post negli ultimi 7 giorni raggiunto.")
         return False
 
     headers = {
@@ -187,9 +785,9 @@ def pubblica_linkedin(testo_post, link_fonte):
 
     person_urn = ottieni_linkedin_urn(headers)
     if not person_urn:
+        print("    [LinkedIn ERRORE] Impossibile ricavare LINKEDIN_PERSON_URN.")
         return False
 
-    post_url = "https://api.linkedin.com/v2/ugcPosts"
     post_payload = {
         "author": person_urn,
         "lifecycleState": "PUBLISHED",
@@ -199,44 +797,44 @@ def pubblica_linkedin(testo_post, link_fonte):
                 "shareMediaCategory": "NONE"
             }
         },
-        "visibility": {
-            "com.linkedin.ugc.MemberNetworkVisibility": "PUBLIC"
-        }
+        "visibility": {"com.linkedin.ugc.MemberNetworkVisibility": "PUBLIC"}
     }
 
-    resp = requests.post(post_url, headers=headers, json=post_payload, timeout=20)
-    if resp.status_code not in (200, 201):
-        print(f"[ERRORE] LinkedIn Post ({resp.status_code}): {resp.text}")
+    try:
+        resp = requests.post("https://api.linkedin.com/v2/ugcPosts", headers=headers, json=post_payload, timeout=20)
+        if resp.status_code not in (200, 201):
+            print(f"    [LinkedIn ERRORE] {resp.status_code}: {resp.text}")
+            return False
+
+        post_urn = resp.headers.get("x-restli-id") or resp.json().get("id")
+        print(f"    [LinkedIn OK] Post pubblicato ({post_urn})")
+        registra_post_social("linkedin")
+
+        if post_urn and link_fonte:
+            time.sleep(3)
+            encoded_urn = quote(post_urn, safe="")
+            comment_url = f"https://api.linkedin.com/v2/socialActions/{encoded_urn}/comments"
+            testo_wa_li = quote("Salve EnerTekno, vorrei una valutazione tecnica dedicata.")
+            wa_link = f"https://wa.me/{WHATSAPP_NUMERO}?text={testo_wa_li}"
+            comment_payload = {
+                "actor": person_urn,
+                "message": {
+                    "text": f"🔗 Approfondisci la notizia ufficiale qui: {link_fonte}\n\n💬 WhatsApp EnerTekno (+{WHATSAPP_NUMERO}): {wa_link}"
+                }
+            }
+            c_resp = requests.post(comment_url, headers=headers, json=comment_payload, timeout=20)
+            if c_resp.status_code in (200, 201):
+                print("    [LinkedIn OK] Primo commento con link aggiunto.")
+        return True
+    except Exception as e:
+        print(f"    [LinkedIn ERRORE] {e}")
         return False
 
-    post_urn = resp.headers.get("x-restli-id") or resp.json().get("id")
-    print(f"[OK] Post pubblicato su LinkedIn (URN: {post_urn}).")
-
-    if post_urn and link_fonte:
-        time.sleep(3)
-        encoded_urn = urllib.parse.quote(post_urn, safe="")
-        comment_url = f"https://api.linkedin.com/v2/socialActions/{encoded_urn}/comments"
-        comment_payload = {
-            "actor": person_urn,
-            "message": {
-                "text": f"🔗 Approfondisci la notizia ufficiale qui: {link_fonte}\n\nPer una valutazione tecnica dedicata con EnerTekno: {WHATSAPP_LINK}"
-            }
-        }
-        c_resp = requests.post(comment_url, headers=headers, json=comment_payload, timeout=20)
-        if c_resp.status_code in (200, 201):
-            print("[OK] Primo commento con link aggiunto su LinkedIn.")
-        else:
-            print(f"[WARN] Impossibile aggiungere primo commento LinkedIn ({c_resp.status_code}): {c_resp.text}")
-
-    return True
-
-
-# ==========================================
-# PUBBLICAZIONE PAGINA FACEBOOK
-# ==========================================
+# -------------------------------------------------------------
+# PUBBLICAZIONE PAGINA FACEBOOK ENERTEKNO
+# -------------------------------------------------------------
 def pubblica_facebook(testo_post, link_fonte):
-    if not FB_PAGE_ID or not FB_PAGE_ACCESS_TOKEN:
-        print("[SKIP] Credenziali Facebook non configurate (FB_PAGE_ID o FB_PAGE_ACCESS_TOKEN mancanti).")
+    if not FB_PAGE_ID or not FB_PAGE_ACCESS_TOKEN or not testo_post:
         return False
 
     url = f"https://graph.facebook.com/v27.0/{FB_PAGE_ID}/feed"
@@ -245,87 +843,93 @@ def pubblica_facebook(testo_post, link_fonte):
         "link": link_fonte,
         "access_token": FB_PAGE_ACCESS_TOKEN
     }
-
-    resp = requests.post(url, data=payload, timeout=20)
-    if resp.status_code == 200:
-        post_id = resp.json().get("id")
-        print(f"[OK] Pubblicato sulla Pagina Facebook EnerTekno (Post ID: {post_id}).")
-        return True
-
-    print(f"[ERRORE] Facebook ({resp.status_code}): {resp.text}")
+    try:
+        resp = requests.post(url, data=payload, timeout=20)
+        if resp.status_code == 200:
+            post_id = resp.json().get("id")
+            print(f"    [Facebook OK] Pubblicato su Pagina EnerTekno (ID: {post_id})")
+            registra_post_social("facebook")
+            return True
+        print(f"    [Facebook ERRORE] {resp.status_code}: {resp.text}")
+    except Exception as e:
+        print(f"    [Facebook ERRORE] {e}")
     return False
 
+# -------------------------------------------------------------
+# AVVIO OPERATIVO CONTROLLATO (MAX 1 PER FASCIA, MAX 3 AL GIORNO)
+# -------------------------------------------------------------
+def avvia_agente():
+    ora_attuale = datetime.now().strftime("%H:%M")
+    print(f"=== AVVIO MONITORAGGIO MIRATO ENERTEKNO ({ora_attuale}) ===")
 
-# ==========================================
-# RICERCA NOTIZIA E ORCHESTRAZIONE
-# ==========================================
-def trova_notizia_rilevante(storico):
-    pubblicati = set(storico.get("pubblicati", []))
-
-    for feed_url in RSS_FEEDS:
-        try:
-            feed = feedparser.parse(feed_url)
-            for entry in feed.entries[:8]:
-                link = entry.get("link", "").strip()
-                titolo = entry.get("title", "").strip()
-                sommario = entry.get("summary", entry.get("description", "")).strip()
-
-                if not link or link in pubblicati:
-                    continue
-
-                testo_ricerca = f"{titolo} {sommario}".lower()
-                if any(kw in testo_ricerca for kw in KEYWORDS):
-                    return {"titolo": titolo, "sommario": sommario, "link": link}
-        except Exception as e:
-            print(f"[WARN] Errore lettura feed {feed_url}: {e}")
-
-    return None
-
-
-def main():
-    print("=== Avvio Agente EnerTekno ===")
-    storico = carica_storico()
-
-    notizia = trova_notizia_rilevante(storico)
-    if not notizia:
-        print("[INFO] Nessuna nuova notizia rilevante trovata in questa esecuzione.")
+    if not GEMINI_API_KEY:
+        print("❌ ERRORE: GEMINI_API_KEY assente.")
         return
 
-    print(f"[INFO] Notizia selezionata: {notizia['titolo']}")
+    init_db()
 
-    try:
-        contenuti = genera_contenuti_social(
-            notizia["titolo"],
-            notizia["sommario"],
-            notizia["link"]
-        )
-    except Exception as e:
-        print(f"[ERRORE] Generazione testi Gemini fallita: {e}")
+    # 1. Risponde sempre agli eventuali comandi diretti ricevuti dagli utenti (/cerca, /contotermico)
+    elabora_comandi_telegram_in_arrivo()
+
+    # 2. Controllo tetto massimo giornaliero (3 notifiche al giorno: 08:30, 12:00, 17:30)
+    inviate_oggi = notifiche_inviate_oggi()
+    print(f"Notifiche già inviate oggi: {inviate_oggi}/{MAX_NOTIFICHE_GIORNALIERE}")
+    if inviate_oggi >= MAX_NOTIFICHE_GIORNALIERE:
+        print("🛑 Raggiunto il limite massimo giornaliero di 3 notifiche. Nessun altro invio oggi.")
         return
 
-    # 1. Telegram
-    ok_tg = invia_telegram(contenuti.get("telegram", ""))
+    # 3. Scansione fonti mappate
+    voci = estrai_novita_fonti()
+    print(f"Scansione completata: {len(voci)} elementi candidati.\n")
 
-    # 2. LinkedIn (rispetta il limite max 3 post/settimana)
-    ok_li = False
-    if puo_pubblicare_su_linkedin(storico):
-        ok_li = pubblica_linkedin(contenuti.get("linkedin_post", ""), notizia["link"])
-        if ok_li:
-            storico["linkedin_log"].append(datetime.now(timezone.utc).isoformat())
+    conteggio_inviati_sessione = 0
+    chiamate_ai_effettuate = 0
+    MAX_CHIAMATE_AI = 5
+    TARGET_INVII_FASCIA = 1
+
+    for idx, voce in enumerate(voci, start=1):
+        if conteggio_inviati_sessione >= TARGET_INVII_FASCIA or chiamate_ai_effettuate >= MAX_CHIAMATE_AI:
+            break
+
+        id_elemento = voce["id"]
+        titolo_sintetico = voce["titolo"][:45].strip()
+
+        if elemento_gia_notificato(id_elemento):
+            continue
+
+        testo, allegati = analizza_pagina(voce["link"])
+        if len(testo) < 80:
+            registra_elemento(id_elemento, tipologia='scartato')
+            continue
+
+        if not ha_attinenza_stretta(voce["titolo"], testo):
+            print(f"[{idx:02d}/{len(voci)}] [SCARTATO FUORI TARGET] {titolo_sintetico}...")
+            registra_elemento(id_elemento, tipologia='scartato')
+            continue
+
+        print(f"\n[{idx:02d}/{len(voci)}] >>> [ANALISI AI IN TARGET] {titolo_sintetico}...")
+        chiamate_ai_effettuate += 1
+        valutazione = valuta_documento_con_ai(voce["titolo"], voce["fonte"], testo, allegati)
+
+        if valutazione.get("pertinente") and valutazione.get("schede"):
+            destinatari = list(valutazione["schede"].keys())
+            print(f"  -> Pubblicazione Telegram su: {destinatari}")
+            inoltra_a_canali(valutazione, voce["link"], voce["fonte"])
+
+            print("  -> Pubblicazione Social (LinkedIn & Facebook EnerTekno)...")
+            pubblica_linkedin(valutazione.get("linkedin_post", ""), voce["link"])
+            pubblica_facebook(valutazione.get("facebook_post", ""), voce["link"])
+
+            conteggio_inviati_sessione += 1
+            registra_elemento(id_elemento, tipologia='notizia_o_bando')
+        else:
+            print("  -> Scartato dall'AI (non strettamente in target).")
+            registra_elemento(id_elemento, tipologia='non_pertinente')
+
+    if conteggio_inviati_sessione == 0:
+        print("\n✅ Nessuna novità rilevante in questa fascia oraria: nessun messaggio inviato.")
     else:
-        print("[INFO] Limite settimanale LinkedIn (3 post/7 giorni) raggiunto. Salto LinkedIn.")
-
-    # 3. Facebook
-    ok_fb = pubblica_facebook(contenuti.get("facebook_post", ""), notizia["link"])
-
-    # Registra la notizia come pubblicata se almeno un canale è andato a buon fine
-    if ok_tg or ok_li or ok_fb:
-        storico["pubblicati"].append(notizia["link"])
-        salva_storico(storico)
-        print("=== Ciclo completato e storico aggiornato ===")
-    else:
-        print("[WARN] Nessuna pubblicazione riuscita, storico non aggiornato.")
-
+        print(f"\n✅ Ciclo completato: inviata {conteggio_inviati_sessione} scheda in target (Totale oggi: {inviate_oggi + conteggio_inviati_sessione}/{MAX_NOTIFICHE_GIORNALIERE}).")
 
 if __name__ == "__main__":
-    main()
+    avvia_agente()
