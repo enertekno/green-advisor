@@ -21,7 +21,7 @@ FB_PAGE_ID = os.environ.get("FB_PAGE_ID", "").strip()
 FB_PAGE_ACCESS_TOKEN = os.environ.get("FB_PAGE_ACCESS_TOKEN", "").strip()
 
 STORICO_FILE = "storico.json"
-WHATSAPP_LINK = "https://wa.me/393517591236?text=Buongiorno%2C%20vorrei%20una%20valutazione%20tecnica%20da%20EnerTekno"
+WHATSAPP_LINK = "https://wa.me/393470000000?text=Buongiorno%2C%20vorrei%20una%20valutazione%20tecnica%20da%20EnerTekno"
 
 # Feed RSS di settore (Energia, Bandi, Normativa)
 RSS_FEEDS = [
@@ -158,11 +158,25 @@ def invia_telegram(testo):
 
 
 # ==========================================
-# PUBBLICAZIONE LINKEDIN (ZERO-LINK + 1° COMMENTO)
+# PUBBLICAZIONE LINKEDIN (AUTO-URN + ZERO-LINK)
 # ==========================================
+def ottieni_linkedin_urn(headers):
+    if LINKEDIN_PERSON_URN:
+        return LINKEDIN_PERSON_URN
+    resp = requests.get("https://api.linkedin.com/v2/userinfo", headers=headers, timeout=15)
+    if resp.status_code == 200:
+        sub = resp.json().get("sub")
+        if sub:
+            urn = f"urn:li:person:{sub}"
+            print(f"[INFO] URN LinkedIn ricavato automaticamente: {urn}")
+            return urn
+    print(f"[ERRORE] Impossibile ricavare URN LinkedIn ({resp.status_code}): {resp.text}")
+    return None
+
+
 def pubblica_linkedin(testo_post, link_fonte):
-    if not LINKEDIN_ACCESS_TOKEN or not LINKEDIN_PERSON_URN:
-        print("[SKIP] Credenziali LinkedIn non configurate.")
+    if not LINKEDIN_ACCESS_TOKEN:
+        print("[SKIP] LINKEDIN_ACCESS_TOKEN non configurato.")
         return False
 
     headers = {
@@ -171,9 +185,13 @@ def pubblica_linkedin(testo_post, link_fonte):
         "X-Restli-Protocol-Version": "2.0.0"
     }
 
+    person_urn = ottieni_linkedin_urn(headers)
+    if not person_urn:
+        return False
+
     post_url = "https://api.linkedin.com/v2/ugcPosts"
     post_payload = {
-        "author": LINKEDIN_PERSON_URN,
+        "author": person_urn,
         "lifecycleState": "PUBLISHED",
         "specificContent": {
             "com.linkedin.ugc.ShareContent": {
@@ -199,7 +217,7 @@ def pubblica_linkedin(testo_post, link_fonte):
         encoded_urn = urllib.parse.quote(post_urn, safe="")
         comment_url = f"https://api.linkedin.com/v2/socialActions/{encoded_urn}/comments"
         comment_payload = {
-            "actor": LINKEDIN_PERSON_URN,
+            "actor": person_urn,
             "message": {
                 "text": f"🔗 Approfondisci la notizia ufficiale qui: {link_fonte}\n\nPer una valutazione tecnica dedicata con EnerTekno: {WHATSAPP_LINK}"
             }
