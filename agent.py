@@ -1,12 +1,15 @@
 import os
 import re
+import io
 import time
 import json
 import sqlite3
 import random
+import textwrap
 import requests
 import feedparser
 from bs4 import BeautifulSoup
+from PIL import Image, ImageDraw, ImageFont
 from urllib.parse import quote, urlparse, urlunparse, urljoin
 from google import genai
 from google.genai import types
@@ -229,6 +232,82 @@ def scrivi_stato_bot(chiave, valore):
     c.execute("INSERT OR REPLACE INTO stato_bot (chiave, valore) VALUES (?, ?)", (chiave, str(valore)))
     conn.commit()
     conn.close()
+
+# -------------------------------------------------------------
+# GENERAZIONE IMMAGINE PER I POST SOCIAL (IMAGEN + FALLBACK CARD)
+# -------------------------------------------------------------
+def genera_card_grafica_fallback(titolo_box):
+    """Genera una card grafica professionale 1200x675 con branding EnerTekno."""
+    w, h = 1200, 675
+    img = Image.new("RGB", (w, h), color=(13, 35, 58))
+    draw = ImageDraw.Draw(img)
+
+    # Sfondo sfumato blu petrolio -> verde energia
+    for y in range(h):
+        r = int(12 + (y / h) * 8)
+        g = int(34 + (y / h) * 48)
+        b = int(58 + (y / h) * 26)
+        draw.line([(0, y), (w, y)], fill=(r, g, b))
+
+    # Barre laterali accento verde/oro
+    draw.rectangle([0, 0, 22, h], fill=(38, 194, 129))
+    draw.rectangle([70, 65, 360, 118], fill=(38, 194, 129))
+
+    try:
+        font_badge = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 26)
+        font_title = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 48)
+        font_sub = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", 28)
+    except Exception:
+        font_badge = ImageFont.load_default()
+        font_title = ImageFont.load_default()
+        font_sub = ImageFont.load_default()
+
+    draw.text((88, 76), "ENERTEKNO • NEWS", fill=(10, 30, 45), font=font_badge)
+
+    righe = textwrap.wrap(titolo_box.upper(), width=34)[:5]
+    y_text = 165
+    for riga in righe:
+        draw.text((70, y_text), riga, fill=(255, 255, 255), font=font_title)
+        y_text += 66
+
+    draw.line([(70, 540), (1130, 540)], fill=(60, 110, 130), width=2)
+    draw.text(
+        (70, 568),
+        f"Efficienza Energetica • Fotovoltaico • BESS • Conto Termico   |   WhatsApp +{WHATSAPP_NUMERO}",
+        fill=(185, 235, 210),
+        font=font_sub
+    )
+
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    return buf.getvalue()
+
+
+def genera_immagine_social(prompt_immagine, titolo_box):
+    """Genera un'immagine 16:9 tramite Imagen 3; se non disponibile crea la card grafica EnerTekno."""
+    try:
+        client = genai.Client(api_key=GEMINI_API_KEY)
+        prompt_completo = (
+            f"Editorial corporate photography for an Italian renewable energy and industrial energy efficiency company: "
+            f"{prompt_immagine}. Modern solar panels, industrial heat pumps, or BESS battery storage, "
+            f"clean daylight architectural style, high resolution, photorealistic, no text or watermarks."
+        )
+        result = client.models.generate_images(
+            model="imagen-3.0-generate-002",
+            prompt=prompt_completo,
+            config=types.GenerateImagesConfig(
+                number_of_images=1,
+                output_mime_type="image/jpeg",
+                aspect_ratio="16:9"
+            )
+        )
+        if result.generated_images:
+            print("    [Immagine AI OK] Grafica generata con Imagen 3.")
+            return result.generated_images[0].image.image_bytes, "image/jpeg"
+    except Exception as e:
+        print(f"    [Immagine AI WARN] Uso card grafica EnerTekno di fallback ({e})")
+
+    return genera_card_grafica_fallback(titolo_box), "image/png"
 
 # -------------------------------------------------------------
 # TRASMISSIONE TELEGRAM
@@ -482,7 +561,7 @@ def analizza_pagina(url):
         return "", []
 
 # -------------------------------------------------------------
-# VALUTAZIONE AI RIGOROSA + TESTI SOCIAL (LINKEDIN & FACEBOOK)
+# VALUTAZIONE AI RIGOROSA + TESTI SOCIAL ZERO-LINK + PROMPT IMMAGINE
 # -------------------------------------------------------------
 def valuta_documento_con_ai(titolo, fonte, testo, allegati):
     pdf_bytes, nome_pdf = scarica_primo_pdf(allegati)
@@ -511,14 +590,16 @@ def valuta_documento_con_ai(titolo, fonte, testo, allegati):
   - Notizie politiche generiche, cronaca, geopolitica o temi ambientali privi di risvolti impiantistici, normativi o agevolativi.
 
     REGOLE DI STILE E CANALI:
-- Linguaggio chiaro, zero burocratese.
+- Linguaggio chiaro, zero burocratese. Estrai già i numeri chiave, aliquote, requisiti e scadenze così l'utente trova tutto nel post senza dover cliccare fuori.
 - Se è una bozza di Legge di Bilancio / DDL non ancora approvato in via definitiva, imposta categoria = "ANTICIPAZIONE_MANOVRA".
 - SPECIFICO PER IL CANALE "INSTALLATORI":
       Focus massimo su procedure, vincoli tecnici e adempimenti pratici (es. Portaltermico GSE, 60 giorni fine lavori, catalogo apparecchi, obbligo abbinamento FV+BESS a pompa di calore nel Conto Termico 3.0, diagnosi/APE, pratiche ENEA) formulati per spingere l'installatore a chiedere consulenza tecnica a Enertekno per gestire la pratica del suo cliente.
 - SPECIFICO PER "LINKEDIN_POST" (solo a nome EnerTekno):
-      Post B2B autorevole di massimo 1.100 caratteri. NON INSERIRE ALCUN LINK (né http, né https, né www) nel corpo del post. Chiudi con una domanda aperta e la frase "Trovi il link alla fonte ufficiale nel primo commento 👇" + 3-4 hashtag (#EnerTekno #EfficienzaEnergetica #ContoTermico #Transizione50).
+      Post B2B autorevole di massimo 1.150 caratteri con elenco puntato pratico. NON INSERIRE ALCUN LINK (né http, né https, né www) nel corpo del post. Chiudi con una domanda aperta e la frase "Trovi il contatto WhatsApp diretto e la fonte ufficiale nel primo commento 👇" + 4 hashtag (#EnerTekno #EfficienzaEnergetica #ContoTermico #Transizione50).
 - SPECIFICO PER "FACEBOOK_POST" (solo per Pagina aziendale EnerTekno):
-      Post divulgativo ma professionale (max 900 caratteri) con CTA conversazionale ("Scrivici nei commenti o su WhatsApp al +{WHATSAPP_NUMERO} per una prima valutazione tecnica con i consulenti EnerTekno"). Non inserire l'URL nel testo perché viene allegato automaticamente.
+      Post divulgativo ma ad alto valore tecnico (max 950 caratteri) con punti elenco sui vantaggi concreti. NON INSERIRE ALCUN LINK nel corpo del post (verrà messo nel primo commento). Chiudi con una call to action diretta: "Vuoi verificare se la tua azienda o il tuo immobile rientra nei requisiti? Scrivici nei commenti o su WhatsApp al +{WHATSAPP_NUMERO} per una valutazione tecnica con EnerTekno. (Link fonte nel primo commento 👇)".
+- SPECIFICO PER "IMAGE_PROMPT":
+      Descrizione visiva in inglese (max 25 parole) per generare una fotografia editoriale coerente con la notizia (es. impianti fotovoltaici su capannone industriale, pompa di calore moderna, batterie BESS).
 
     Smistamento target Telegram:
 - Se bando/incentivo solo per PRIVATI o FAMIGLIE (no imprese): compila SOLO "INSTALLATORI" e "PROFESSIONISTI".
@@ -530,8 +611,9 @@ def valuta_documento_con_ai(titolo, fonte, testo, allegati):
       "pertinente": true,
       "categoria": "ANTICIPAZIONE_MANOVRA" oppure "INCENTIVO_IMPRESE" oppure "INCENTIVO_PRIVATI_FAMIGLIE" oppure "PROCEDURA_CONTO_TERMICO_NORMATIVA",
       "titolo_efficace": "TITOLO BREVE IN MAIUSCOLO CON TEMA E VANTAGGIO",
+      "image_prompt": "Descrizione fotografica in inglese per l'immagine del post",
       "linkedin_post": "Testo completo del post LinkedIn senza alcun link",
-      "facebook_post": "Testo completo del post Facebook per la Pagina EnerTekno",
+      "facebook_post": "Testo completo del post Facebook senza alcun link",
       "schede": {{
         "PMI": {{
           "sintesi_vantaggio": "Cosa prevede l'incentivo o la norma in modo chiaro",
@@ -755,7 +837,7 @@ def inoltra_a_canali(dati, url_fonte, fonte_originale):
         invia_telegram(CANALI["ENTI"], msg_enti, reply_markup=tastiera_enti)
 
 # -------------------------------------------------------------
-# PUBBLICAZIONE LINKEDIN (AUTO-URN + ZERO-LINK + 1° COMMENTO)
+# PUBBLICAZIONE LINKEDIN (IMMAGINE + ZERO-LINK + 1° COMMENTO)
 # -------------------------------------------------------------
 def ottieni_linkedin_urn(headers):
     if LINKEDIN_PERSON_URN:
@@ -770,7 +852,50 @@ def ottieni_linkedin_urn(headers):
         print(f"    [LinkedIn URN ERRORE] {e}")
     return None
 
-def pubblica_linkedin(testo_post, link_fonte):
+def carica_immagine_linkedin(person_urn, img_bytes, mime_type):
+    if not img_bytes:
+        return None
+    headers = {
+        "Authorization": f"Bearer {LINKEDIN_ACCESS_TOKEN}",
+        "Content-Type": "application/json",
+        "X-Restli-Protocol-Version": "2.0.0"
+    }
+    reg_payload = {
+        "registerUploadRequest": {
+            "recipes": ["urn:li:digitalmediaRecipe:feedshare-image"],
+            "owner": person_urn,
+            "serviceRelationships": [
+                {"relationshipType": "OWNER", "identifier": "urn:li:userGeneratedContent"}
+            ]
+        }
+    }
+    try:
+        r = requests.post(
+            "https://api.linkedin.com/v2/assets?action=registerUpload",
+            headers=headers,
+            json=reg_payload,
+            timeout=20
+        )
+        if r.status_code != 200:
+            print(f"    [LinkedIn Upload Reg WARN] {r.status_code}: {r.text}")
+            return None
+
+        val = r.json().get("value", {})
+        upload_url = val["uploadMechanism"]["com.linkedin.digitalmedia.uploading.MediaUploadHttpRequest"]["uploadUrl"]
+        asset_urn = val["asset"]
+
+        up_headers = {
+            "Authorization": f"Bearer {LINKEDIN_ACCESS_TOKEN}",
+            "Content-Type": mime_type
+        }
+        up_resp = requests.put(upload_url, headers=up_headers, data=img_bytes, timeout=30)
+        if up_resp.status_code in (200, 201):
+            return asset_urn
+    except Exception as e:
+        print(f"    [LinkedIn Image WARN] {e}")
+    return None
+
+def pubblica_linkedin(testo_post, link_fonte, img_bytes=None, mime_type="image/jpeg"):
     if not LINKEDIN_ACCESS_TOKEN or not testo_post:
         return False
     if not puo_pubblicare_su_linkedin():
@@ -788,15 +913,24 @@ def pubblica_linkedin(testo_post, link_fonte):
         print("    [LinkedIn ERRORE] Impossibile ricavare LINKEDIN_PERSON_URN.")
         return False
 
+    asset_urn = carica_immagine_linkedin(person_urn, img_bytes, mime_type)
+
+    if asset_urn:
+        share_content = {
+            "shareCommentary": {"text": testo_post},
+            "shareMediaCategory": "IMAGE",
+            "media": [{"status": "READY", "media": asset_urn}]
+        }
+    else:
+        share_content = {
+            "shareCommentary": {"text": testo_post},
+            "shareMediaCategory": "NONE"
+        }
+
     post_payload = {
         "author": person_urn,
         "lifecycleState": "PUBLISHED",
-        "specificContent": {
-            "com.linkedin.ugc.ShareContent": {
-                "shareCommentary": {"text": testo_post},
-                "shareMediaCategory": "NONE"
-            }
-        },
+        "specificContent": {"com.linkedin.ugc.ShareContent": share_content},
         "visibility": {"com.linkedin.ugc.MemberNetworkVisibility": "PUBLIC"}
     }
 
@@ -807,7 +941,7 @@ def pubblica_linkedin(testo_post, link_fonte):
             return False
 
         post_urn = resp.headers.get("x-restli-id") or resp.json().get("id")
-        print(f"    [LinkedIn OK] Post pubblicato ({post_urn})")
+        print(f"    [LinkedIn OK] Post con immagine pubblicato ({post_urn})")
         registra_post_social("linkedin")
 
         if post_urn and link_fonte:
@@ -819,38 +953,68 @@ def pubblica_linkedin(testo_post, link_fonte):
             comment_payload = {
                 "actor": person_urn,
                 "message": {
-                    "text": f"🔗 Approfondisci la notizia ufficiale qui: {link_fonte}\n\n💬 WhatsApp EnerTekno (+{WHATSAPP_NUMERO}): {wa_link}"
+                    "text": f"💬 Parla direttamente con un consulente EnerTekno su WhatsApp (+{WHATSAPP_NUMERO}): {wa_link}\n\n🔗 Fonte normativa ufficiale: {link_fonte}"
                 }
             }
             c_resp = requests.post(comment_url, headers=headers, json=comment_payload, timeout=20)
             if c_resp.status_code in (200, 201):
-                print("    [LinkedIn OK] Primo commento con link aggiunto.")
+                print("    [LinkedIn OK] Primo commento con WhatsApp e link aggiunto.")
         return True
     except Exception as e:
         print(f"    [LinkedIn ERRORE] {e}")
         return False
 
 # -------------------------------------------------------------
-# PUBBLICAZIONE PAGINA FACEBOOK ENERTEKNO
+# PUBBLICAZIONE PAGINA FACEBOOK ENERTEKNO (IMMAGINE + ZERO-LINK + 1° COMMENTO)
 # -------------------------------------------------------------
-def pubblica_facebook(testo_post, link_fonte):
+def pubblica_facebook(testo_post, link_fonte, img_bytes=None, mime_type="image/jpeg"):
     if not FB_PAGE_ID or not FB_PAGE_ACCESS_TOKEN or not testo_post:
         return False
 
-    url = f"https://graph.facebook.com/v27.0/{FB_PAGE_ID}/feed"
-    payload = {
-        "message": testo_post,
-        "link": link_fonte,
-        "access_token": FB_PAGE_ACCESS_TOKEN
-    }
     try:
-        resp = requests.post(url, data=payload, timeout=20)
-        if resp.status_code == 200:
-            post_id = resp.json().get("id")
-            print(f"    [Facebook OK] Pubblicato su Pagina EnerTekno (ID: {post_id})")
-            registra_post_social("facebook")
-            return True
-        print(f"    [Facebook ERRORE] {resp.status_code}: {resp.text}")
+        if img_bytes:
+            url_photo = f"https://graph.facebook.com/v27.0/{FB_PAGE_ID}/photos"
+            ext = "png" if mime_type == "image/png" else "jpg"
+            files = {"source": (f"enertekno_post.{ext}", img_bytes, mime_type)}
+            data = {
+                "caption": testo_post,
+                "access_token": FB_PAGE_ACCESS_TOKEN
+            }
+            resp = requests.post(url_photo, data=data, files=files, timeout=30)
+        else:
+            url_feed = f"https://graph.facebook.com/v27.0/{FB_PAGE_ID}/feed"
+            data = {
+                "message": testo_post,
+                "access_token": FB_PAGE_ACCESS_TOKEN
+            }
+            resp = requests.post(url_feed, data=data, timeout=20)
+
+        if resp.status_code != 200:
+            print(f"    [Facebook ERRORE] {resp.status_code}: {resp.text}")
+            return False
+
+        res_json = resp.json()
+        target_post_id = res_json.get("post_id") or res_json.get("id")
+        print(f"    [Facebook OK] Pubblicato con immagine su Pagina EnerTekno (ID: {target_post_id})")
+        registra_post_social("facebook")
+
+        # Aggiunge primo commento con WhatsApp diretto e link fonte
+        if target_post_id and link_fonte:
+            time.sleep(2)
+            url_comment = f"https://graph.facebook.com/v27.0/{target_post_id}/comments"
+            testo_wa_fb = quote("Salve EnerTekno, vorrei una valutazione tecnica vista su Facebook.")
+            wa_link = f"https://wa.me/{WHATSAPP_NUMERO}?text={testo_wa_fb}"
+            comment_data = {
+                "message": f"💬 Scrivici subito su WhatsApp (+{WHATSAPP_NUMERO}): {wa_link}\n🔗 Fonte ufficiale: {link_fonte}",
+                "access_token": FB_PAGE_ACCESS_TOKEN
+            }
+            c_resp = requests.post(url_comment, data=comment_data, timeout=20)
+            if c_resp.status_code == 200:
+                print("    [Facebook OK] Primo commento con WhatsApp e link aggiunto.")
+            else:
+                print(f"    [Facebook WARN] Commento non aggiunto ({c_resp.status_code}): {c_resp.text}")
+
+        return True
     except Exception as e:
         print(f"    [Facebook ERRORE] {e}")
     return False
@@ -916,9 +1080,15 @@ def avvia_agente():
             print(f"  -> Pubblicazione Telegram su: {destinatari}")
             inoltra_a_canali(valutazione, voce["link"], voce["fonte"])
 
+            print("  -> Generazione immagine per i social...")
+            img_bytes, mime_type = genera_immagine_social(
+                valutazione.get("image_prompt", voce["titolo"]),
+                valutazione.get("titolo_efficace", voce["titolo"])
+            )
+
             print("  -> Pubblicazione Social (LinkedIn & Facebook EnerTekno)...")
-            pubblica_linkedin(valutazione.get("linkedin_post", ""), voce["link"])
-            pubblica_facebook(valutazione.get("facebook_post", ""), voce["link"])
+            pubblica_linkedin(valutazione.get("linkedin_post", ""), voce["link"], img_bytes, mime_type)
+            pubblica_facebook(valutazione.get("facebook_post", ""), voce["link"], img_bytes, mime_type)
 
             conteggio_inviati_sessione += 1
             registra_elemento(id_elemento, tipologia='notizia_o_bando')
