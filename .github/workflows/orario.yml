@@ -37,9 +37,10 @@ jobs:
           FB_PAGE_ACCESS_TOKEN: ${{ secrets.FB_PAGE_ACCESS_TOKEN }}
         run: python agent.py
 
-      - name: Salva il database storico
+      - name: Salva il database storico e i post manuali
         run: |
           git config --local user.email "github-actions[bot]@users.noreply.github.com"
           git config --local user.name "github-actions[bot]"
           git add storico.db
-          git diff --quiet && git diff --staged --quiet || (git commit -m "Aggiornamento storico.db" && git push)
+          git add -A manual_posts/ published/ 2>/dev/null || true
+          git diff --quiet && git diff --staged --quiet || (git commit -m "Aggiornamento storico.db e post manuali" && git push)
