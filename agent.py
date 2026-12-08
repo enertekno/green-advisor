@@ -105,7 +105,7 @@ SCADENZE_ENERGIVORE = [
 ]
 
 # -------------------------------------------------------------
-# PRE-FILTRI TEMATICI STRETTI & BLACKLIST INFRASTRUTTURE
+# PRE-FILTRI TEMATICI STRETTI & BLACKLIST INFRASTRUTTURE / EVENTI
 # -------------------------------------------------------------
 PAROLE_CORE_ENERGIA = [
     "efficienza energetica", "transizione energetica", "bess",
@@ -133,7 +133,9 @@ PAROLE_ESCLUSIONE = [
     "fogna", "fognatur", "acquedotto", "dissesto idrogeologico", "lavori stradali",
     "asfaltatura", "rotatoria", "galleria", "viabilità", "edilizia scolastica",
     "marchi+", "disegni+", "brevetti+", "startup innovativa", "voucher connettività",
-    "borse di studio", "concorso pubblico", "assunzione", "graduatoria personale"
+    "borse di studio", "concorso pubblico", "assunzione", "graduatoria personale",
+    "premio", "premi", "giuria", "convegno", "convegni", "webinar",
+    "tavola rotonda", "fiera", "fiere", "cerimonia", "premiazione"
 ]
 
 # -------------------------------------------------------------
@@ -327,7 +329,7 @@ def scrivi_stato_bot(chiave, valore):
     conn.close()
 
 # -------------------------------------------------------------
-# GENERAZIONE IMMAGINE PER I POST SOCIAL (IMAGEN + FALLBACK CARD)
+# GENERAZIONE IMMAGINE PER I POST SOCIAL (GEMINI 2.5 FLASH IMAGE + FALLBACK CARD)
 # -------------------------------------------------------------
 def genera_card_grafica_fallback(titolo_box, etichetta_settore="ENERTEKNO • NEWS"):
     """Genera una card grafica professionale 1200x675 con branding EnerTekno e settore verticale."""
@@ -377,26 +379,29 @@ def genera_card_grafica_fallback(titolo_box, etichetta_settore="ENERTEKNO • NE
 
 
 def genera_immagine_social(prompt_immagine, titolo_box, etichetta_settore="EFFICIENZA ENERGETICA"):
-    """Genera un'immagine 16:9 tramite Imagen 3; se non disponibile crea la card grafica EnerTekno."""
+    """Genera una fotografia 16:9 reale tramite gemini-2.5-flash-image; se fallisce crea la card grafica EnerTekno."""
     try:
         client = genai.Client(api_key=GEMINI_API_KEY)
         prompt_completo = (
-            f"Editorial corporate photography for an Italian renewable energy and industrial energy efficiency company: "
-            f"{prompt_immagine}. Clean daylight industrial/commercial architectural style, high resolution, "
-            f"photorealistic, no text, no logos, no watermarks."
+            f"Generate an editorial corporate photograph (16:9 widescreen aspect ratio) for an Italian renewable energy "
+            f"and industrial energy efficiency company: {prompt_immagine}. "
+            f"Clean daylight industrial/commercial architectural photography, realistic lighting, high resolution, "
+            f"strictly no text, no words, no numbers, no logos, no watermarks."
         )
-        result = client.models.generate_images(
-            model="imagen-3.0-generate-002",
-            prompt=prompt_completo,
-            config=types.GenerateImagesConfig(
-                number_of_images=1,
-                output_mime_type="image/jpeg",
-                aspect_ratio="16:9"
+        response = client.models.generate_content(
+            model="gemini-2.5-flash-image",
+            contents=prompt_completo,
+            config=types.GenerateContentConfig(
+                response_modalities=["IMAGE"],
+                image_config=types.ImageConfig(aspect_ratio="16:9")
             )
         )
-        if result.generated_images:
-            print("    [Immagine AI OK] Grafica generata con Imagen 3.")
-            return result.generated_images[0].image.image_bytes, "image/jpeg"
+        if response.candidates and response.candidates[0].content and response.candidates[0].content.parts:
+            for part in response.candidates[0].content.parts:
+                if part.inline_data and part.inline_data.data:
+                    mime = part.inline_data.mime_type or "image/png"
+                    print("    [Immagine AI OK] Fotografia reale generata con gemini-2.5-flash-image.")
+                    return part.inline_data.data, mime
     except Exception as e:
         print(f"    [Immagine AI WARN] Uso card grafica EnerTekno di fallback ({e})")
 
@@ -437,7 +442,7 @@ def gestisci_post_manuale_del_giorno():
         testo_facebook += f"\n\n💬 Raccontaci la tua esperienza nei commenti o scrivici su WhatsApp al {WHATSAPP_DISPLAY} per un confronto tecnico."
 
     img_bytes, mime_type = genera_immagine_social(
-        f"Italian industrial energy efficiency consulting and engineering, {titolo_card}",
+        f"Italian industrial energy efficiency engineering, solar panels and modern industrial facility, {titolo_card}",
         titolo_card,
         "FOCUS ENERTEKNO"
     )
@@ -755,6 +760,7 @@ def valuta_documento_con_ai(titolo, fonte, testo, allegati):
   - Bandi, incentivi, interpelli fiscali e normative tecniche di riferimento (CEI, UNI, GSE, ENEA, ARERA, CSEA).
   - Legge di Bilancio / Manovra: SOLO nella parte dedicata agli aiuti/detrazioni/incentivi alle imprese e ai cittadini/famiglie in materia di efficienza energetica, transizione energetica, pompe di calore, fotovoltaico, BESS.
 2. ESCLUSIONE ASSOLUTA (pertinente: false):
+  - Premi, concorsi a premi, giurie, convegni, webinar, fiere, tavole rotonde o eventi promozionali privi di incentivi/bandi o regole operative.
   - Infrastrutture pubbliche (strade, ponti, ferrovie, porti, aeroporti, dighe, acquedotti, trasporto pubblico, lavori stradali).
   - Notizie politiche generiche, cronaca, geopolitica o temi ambientali privi di risvolti impiantistici, normativi o agevolativi.
 
