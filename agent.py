@@ -55,7 +55,7 @@ CARTELLA_POST_PUBBLICATI = "published"
 # SETTORI TARGET VERTICALI ENERTEKNO
 # -------------------------------------------------------------
 SETTORI_VERTICALI = [
-    "Agroalimentare (pastifici, industria alimentare, industria dolciaria, industria avicola, trasformazione)",
+    "Agroalimentare (pastifici, industria alimentare, industria dolciaria, industria avicola, caseifici, trasformazione)",
     "Manifatturiero (lavorazione plastica, gomma, alluminio, ferro, trattamenti termici industriali, farmaceutica, tessile, metalmeccanica)",
     "Logistica & Catena del Freddo (magazzini refrigerati, hub logistici, celle frigorifere)",
     "Hotel & Terziario (strutture ricettive, centri commerciali, direzionale, cliniche/RSA)",
@@ -114,7 +114,8 @@ PAROLE_CORE_ENERGIA = [
     "accumulo", "batterie", "storage", "transizione 5.0", "cer",
     "comunità energet", "cogeneraz", "recupero termico", "inverter",
     "bems", "auditing energetico", "uni cei en 16247", "ecobonus",
-    "detrazioni fiscali", "detrazione", "rinnovabil", "energivor", "gasivor"
+    "detrazioni fiscali", "detrazione", "rinnovabil", "energivor", "gasivor",
+    "caro energia", "bollette", "autoconsumo", "sostenibilità energetica"
 ]
 
 PAROLE_CONTESTO_NORMATIVO = [
@@ -122,7 +123,8 @@ PAROLE_CONTESTO_NORMATIVO = [
     "agevolaz", "contribut", "finanziament", "avviso", "decreto",
     "legge di bilancio", "manovra", "voucher", "cciaa", "camera di commercio",
     "circolare", "regole operative", "portaltermico", "gse", "enea",
-    "arera", "csea", "norma cei", "norma uni", "delibera", "dgr", "scadenza"
+    "arera", "csea", "norma cei", "norma uni", "delibera", "dgr", "scadenza",
+    "investiment", "risparmio", "impiant", "mercato", "prezz", "interpello"
 ]
 
 PAROLE_ESCLUSIONE = [
@@ -404,14 +406,6 @@ def genera_immagine_social(prompt_immagine, titolo_box, etichetta_settore="EFFIC
 # GESTIONE POST MANUALI (CARTELLA manual_posts/YYYY-MM-DD.md)
 # -------------------------------------------------------------
 def gestisci_post_manuale_del_giorno():
-    """
-    Controlla se nella cartella manual_posts/ esiste un file per la data odierna (YYYY-MM-DD.md).
-    Se presente:
-      1. Rimuove qualsiasi link esterno
-      2. Genera un'immagine coordinata (Imagen 3 o card EnerTekno)
-      3. Pubblica su LinkedIn e Facebook con CTA ad alta interazione
-      4. Sposta il file in published/YYYY-MM-DD.md
-    """
     os.makedirs(CARTELLA_POST_MANUALI, exist_ok=True)
     os.makedirs(CARTELLA_POST_PUBBLICATI, exist_ok=True)
 
@@ -432,12 +426,11 @@ def gestisci_post_manuale_del_giorno():
     righe = [r.strip().strip("*#") for r in contenuto_raw.splitlines() if r.strip()]
     titolo_card = righe[0][:90] if righe else "APPROFONDIMENTO ENERTEKNO"
 
-    # Zero link esterni
     testo_pulito = rimuovi_link_esterni(contenuto_raw)
 
     testo_linkedin = testo_pulito
     if "?" not in testo_linkedin:
-        testo_linkedin += "\n\nQual è la vostra esperienza su questo tema in azienda? Scrivetelo nei commenti 👇"
+        testo_linkedin += "\n\nQual è la vostra esperienza su questo tema in azienda? Confrontiamoci nei commenti 👇"
 
     testo_facebook = testo_pulito
     if "whatsapp" not in testo_facebook.lower():
@@ -584,7 +577,7 @@ def ha_attinenza_stretta(titolo, testo):
     return ha_contesto
 
 # -------------------------------------------------------------
-# RACCOLTA FONTI MAPPATE
+# RACCOLTA FONTI MAPPATE (ISTITUZIONALI + TECNICHE + SETTORIALI)
 # -------------------------------------------------------------
 def estrai_novita_fonti():
     novita_prioritarie = []
@@ -647,19 +640,33 @@ def estrai_novita_fonti():
         except Exception:
             pass
 
+    # Feed RSS integrati: Istituzionali + Tecnici/Professionisti + Verticali di Settore (Clienti)
     feed_rss = [
+        # Istituzionali & Fisco
         {"url": "https://www.mimit.gov.it/it/incentivi?format=feed&type=rss", "fonte": "MIMIT - Incentivi"},
         {"url": "https://www.gse.it/_layouts/15/GSE_RSS/RSSNewsDati.aspx", "fonte": "GSE - News Operative"},
         {"url": "https://www.enea.it/it/stampa/news/RSS", "fonte": "ENEA - Efficienza Energetica"},
-        {"url": "https://www.mef.gov.it/rss.xml", "fonte": "MEF - Legge di Bilancio & Fisco"},
+        {"url": "https://www.fiscooggi.it/rss.xml", "fonte": "Agenzia Entrate - FiscoOggi"},
+        {"url": "https://www.gazzettaufficiale.it/rss/SG", "fonte": "Gazzetta Ufficiale"},
+        # Testate Tecniche & Associazioni (per dialogo con EGE, Ingegneri e Installatori)
         {"url": "https://www.qualenergia.it/feed/", "fonte": "QualEnergia - Normativa & Mercato"},
-        {"url": "https://www.gazzettaufficiale.it/rss/SG", "fonte": "Gazzetta Ufficiale"}
+        {"url": "https://www.rinnovabili.it/feed/", "fonte": "Rinnovabili.it - Transizione & BESS"},
+        {"url": "https://www.canaleenergia.com/feed/", "fonte": "Canale Energia - Mercato & Reti"},
+        {"url": "https://fire-italia.org/feed/", "fonte": "FIRE - Energy Management & Energivore"},
+        {"url": "https://www.italiasolare.eu/feed/", "fonte": "Italia Solare - Fotovoltaico & Accumulo"},
+        {"url": "https://www.edilportale.com/rss/news.xml", "fonte": "Edilportale - Impianti & Conto Termico"},
+        # Verticali di Settore Industriali (per parlare direttamente ai Clienti Finali)
+        {"url": "https://www.foodweb.it/feed/", "fonte": "Settore Agroalimentare - FoodWeb"},
+        {"url": "https://www.tecnelab.it/feed/", "fonte": "Settore Manifatturiero & Meccanica - Tecnelab"},
+        {"url": "https://www.plastix.it/feed/", "fonte": "Settore Plastica & Gomma - Plastix"},
+        {"url": "https://www.logisticamente.it/feed/", "fonte": "Settore Logistica & Freddo - Logisticamente"},
+        {"url": "https://www.ttgitalia.com/feed/", "fonte": "Settore Hotel & Hospitality - TTG"}
     ]
 
     for feed in feed_rss:
         try:
             dati = feedparser.parse(feed['url'])
-            for voce in dati.entries[:6]:
+            for voce in dati.entries[:5]:
                 if hasattr(voce, 'link'):
                     novita_secondarie.append({
                         "id": voce.link,
@@ -715,15 +722,18 @@ def analizza_pagina(url):
         return "", []
 
 # -------------------------------------------------------------
-# VALUTAZIONE AI RIGOROSA + VERTICALIZZAZIONE SETTORIALE
+# VALUTAZIONE AI RIGOROSA + VERTICALIZZAZIONE CLIENTI & PROFESSIONISTI
 # -------------------------------------------------------------
 def valuta_documento_con_ai(titolo, fonte, testo, allegati):
     pdf_bytes, nome_pdf = scarica_primo_pdf(allegati)
     elenco_settori = "\n".join(f"  - {s}" for s in SETTORI_VERTICALI)
+    settore_suggerito_oggi = random.choice(SETTORI_VERTICALI)
 
     prompt = f"""
     Sei il Direttore Tecnico e Commerciale di Enertekno (consulenza energetica, fotovoltaico, BESS, pompe di calore, Conto Termico, Transizione 5.0, diagnosi energetiche e pratiche imprese energivore/gasivore).
-    Devi filtrare con RIGORE ESTREMO le notizie e verticalizzarle sui comparti produttivi/civili più coinvolti.
+    Il tuo obiettivo su LinkedIn e Facebook è duplice:
+    1. Attirare e convertire POTENZIALI CLIENTI (imprenditori, titolari, direttori di stabilimento, amministratori di condominio) parlando dei loro impianti e del ritorno economico.
+    2. Stimolare il confronto tecnico con PROFESSIONISTI (Energy Manager, ingegneri, progettisti, installatori) così che i potenziali clienti vedano interazioni autorevoli sotto i post.
 
     Fonte: {fonte}
     Titolo: {titolo}
@@ -742,30 +752,32 @@ def valuta_documento_con_ai(titolo, fonte, testo, allegati):
   - Fotovoltaico e Pompe di calore.
   - Conto Termico (2.0 / 3.0) e relative procedure/adempimenti GSE.
   - Imprese Energivore / Gasivore (elenchi CSEA, condizionalità green D.M. 256/2024, Diagnosi Energetiche D.Lgs. 102/2014 / UNI CEI EN 16247 / ENEA).
-  - Bandi, incentivi e normative tecniche di riferimento (CEI, UNI, GSE, ENEA, ARERA, CSEA).
+  - Bandi, incentivi, interpelli fiscali e normative tecniche di riferimento (CEI, UNI, GSE, ENEA, ARERA, CSEA).
   - Legge di Bilancio / Manovra: SOLO nella parte dedicata agli aiuti/detrazioni/incentivi alle imprese e ai cittadini/famiglie in materia di efficienza energetica, transizione energetica, pompe di calore, fotovoltaico, BESS.
 2. ESCLUSIONE ASSOLUTA (pertinente: false):
   - Infrastrutture pubbliche (strade, ponti, ferrovie, porti, aeroporti, dighe, acquedotti, trasporto pubblico, lavori stradali).
   - Notizie politiche generiche, cronaca, geopolitica o temi ambientali privi di risvolti impiantistici, normativi o agevolativi.
 
-    REGOLE DI VERTICALIZZAZIONE SETTORIALE E STILE:
-- Individua quali tra i SETTORI VERTICALI sono più adatti alla notizia:
-  - Se riguarda un solo settore specifico (es. solo Agroalimentare o solo Condomini centralizzati), verticalizza tutto il post su quel settore con esempi impiantistici reali (es. essiccatoi/forni nei pastifici, celle frigorifere nella logistica, presse/estrusori nella plastica e gomma, forni di trattamento termico nei metalli, centrali termiche condominiali).
-  - Se riguarda più settori (es. bandi trasversali o energivore), indica chiaramente in apertura "Settori particolarmente coinvolti: ..." elencando i comparti e le sottocategorie specifiche più impattate.
+    REGOLE DI VERTICALIZZAZIONE E STILE:
+- VERTICALIZZAZIONE OBBLIGATORIA SU UN SINGOLO SETTORE:
+  - Se la notizia riguarda già un settore preciso (es. arriva da FoodWeb -> Agroalimentare; Plastix -> Plastica/Gomma; Logisticamente -> Logistica/Freddo; TTG -> Hotel), verticalizza l'intero post su quel comparto.
+  - Se la notizia è trasversale (es. decreto Conto Termico, BESS, interpello fiscale, prezzi energia), NON fare elenchi generici di 4-5 settori diversi: cala l'applicazione pratica esclusivamente su questo settore verticale: "{settore_suggerito_oggi}", citando i macchinari e le criticità energetiche tipiche di quelle aziende (es. forni/essiccatoi nei pastifici, celle frigorifere nella logistica, presse/estrusori nella plastica, centrali termiche negli hotel/condomini).
 - Linguaggio chiaro, zero burocratese. Estrai già i numeri chiave, aliquote, requisiti e scadenze così l'utente trova tutto nel post senza dover cliccare fuori.
 - Se è una bozza di Legge di Bilancio / DDL non ancora approvato in via definitiva, imposta categoria = "ANTICIPAZIONE_MANOVRA".
 - SPECIFICO PER IL CANALE "INSTALLATORI":
       Focus massimo su procedure, vincoli tecnici e adempimenti pratici (es. Portaltermico GSE, 60 giorni fine lavori, catalogo apparecchi, obbligo abbinamento FV+BESS a pompa di calore nel Conto Termico 3.0, diagnosi/APE, pratiche ENEA) formulati per spingere l'installatore a chiedere consulenza tecnica a Enertekno per gestire la pratica del suo cliente.
 - SPECIFICO PER "LINKEDIN_POST" (solo a nome EnerTekno):
-      Post B2B autorevole e verticalizzato di massimo 1.150 caratteri con elenco puntato pratico.
-      DIVIETO ASSOLUTO DI LINK: NON inserire alcun URL, sito web, dominio o riferimento a "link nei commenti".
-      CALL TO ACTION OBBLIGATORIA: Chiudi il post con una domanda specifica, concreta e stimolante rivolta agli imprenditori, responsabili tecnici o energy manager dei settori coinvolti per invitarli a condividere la loro esperienza o criticità nei commenti (es. "Nella vostra azienda avete già mappato i carichi di reparto o state aspettando i decreti attuativi? Ditecelo nei commenti 👇"), seguita da 4 hashtag pertinenti (#EnerTekno #EfficienzaEnergetica #ImpreseEnergivore #TransizioneEnergetica).
+      Post B2B autorevole e verticalizzato sul singolo settore scelto (max 1.150 caratteri):
+      - Righe 1-2: Gancio forte sull'impatto economico o operativo per l'imprenditore di quel settore.
+      - Corpo: 3 punti elenco pratici con numeri, vantaggi impiantistici e un accenno tecnico preciso (es. profili di carico, cumulabilità, requisiti GSE/ENEA) che attiri anche l'attenzione di Energy Manager e progettisti.
+      - DIVIETO ASSOLUTO DI LINK: NON inserire alcun URL, sito web, dominio o riferimento a "link nei commenti".
+      - CALL TO ACTION A DOPPIO LIVELLO: Chiudi con una domanda aperta e stimolante rivolta sia a chi gestisce l'azienda sia ai colleghi tecnici/energy manager del settore (es. *"Chi gestisce uno stabilimento in questo settore – o segue queste pratiche lato tecnico – come sta affrontando questo passaggio? Confrontiamoci nei commenti 👇"*), seguita da 4 hashtag pertinenti (#EnerTekno #EfficienzaEnergetica #TransizioneEnergetica + 1 hashtag del settore verticale).
 - SPECIFICO PER "FACEBOOK_POST" (solo per Pagina aziendale EnerTekno):
-      Post divulgativo ma ad alto valore tecnico verticalizzato sul/sui settori coinvolti (max 950 caratteri) con punti elenco sui vantaggi concreti.
+      Post divulgativo ma ad alto valore tecnico verticalizzato sul singolo settore scelto (max 950 caratteri) con punti elenco sui vantaggi concreti per l'imprenditore o amministratore.
       DIVIETO ASSOLUTO DI LINK: NON inserire alcun URL o sito web.
-      CALL TO ACTION OBBLIGATORIA: Chiudi con una domanda diretta ai titolari o amministratori di condominio + invito a commentare o scrivere su WhatsApp al {WHATSAPP_DISPLAY} per una valutazione tecnica con EnerTekno.
+      CALL TO ACTION OBBLIGATORIA: Chiudi con una domanda diretta ai titolari o amministratori + invito a commentare o scrivere su WhatsApp al {WHATSAPP_DISPLAY} per una valutazione tecnica con EnerTekno.
 - SPECIFICO PER "IMAGE_PROMPT":
-      Descrizione visiva in inglese (max 25 parole) coerente con il settore principale individuato (es. pasta factory rooftop solar, metal heat treatment plant energy efficiency, refrigerated logistics warehouse solar panels, residential condominium boiler room heat pump).
+      Descrizione visiva in inglese (max 25 parole) coerente con il singolo settore verticale scelto (es. pasta factory rooftop solar, plastic injection molding plant energy efficiency, refrigerated logistics warehouse solar panels, hotel boiler room heat pump).
 
     Smistamento target Telegram:
 - Se bando/incentivo solo per PRIVATI, CONDOMINI o FAMIGLIE (no imprese): compila SOLO "INSTALLATORI" e "PROFESSIONISTI".
@@ -776,23 +788,23 @@ def valuta_documento_con_ai(titolo, fonte, testo, allegati):
     {{
       "pertinente": true,
       "categoria": "ANTICIPAZIONE_MANOVRA" oppure "INCENTIVO_IMPRESE" oppure "INCENTIVO_PRIVATI_FAMIGLIE" oppure "PROCEDURA_CONTO_TERMICO_NORMATIVA",
-      "settori_coinvolti": "Elenco sintetico dei settori verticali più coinvolti (es. Agroalimentare - pastifici e industria alimentare; Manifatturiero - plastica, gomma e trattamenti termici)",
-      "settore_badge": "Etichetta breve max 28 caratteri per la grafica (es. AGROALIMENTARE & INDUSTRIA)",
+      "settori_coinvolti": "Il settore verticale specifico su cui è stato verticalizzato il post",
+      "settore_badge": "Etichetta breve max 28 caratteri per la grafica (es. AGROALIMENTARE & PASTIFICI)",
       "titolo_efficace": "TITOLO BREVE IN MAIUSCOLO CON SETTORE, TEMA E VANTAGGIO",
       "image_prompt": "Descrizione fotografica in inglese coerente con il settore",
-      "linkedin_post": "Testo completo del post LinkedIn verticalizzato senza alcun link e con domanda finale per stimolare i commenti",
+      "linkedin_post": "Testo completo del post LinkedIn verticalizzato senza alcun link e con domanda finale per stimolare il confronto tra clienti e tecnici",
       "facebook_post": "Testo completo del post Facebook verticalizzato senza alcun link e con CTA finale",
       "schede": {{
         "PMI": {{
-          "settori_target": "Settori e lavorazioni particolarmente coinvolti",
+          "settori_target": "Settore e lavorazioni particolarmente coinvolte",
           "sintesi_vantaggio": "Cosa prevede l'incentivo o la norma in modo chiaro",
-          "esempio_rientro": "Impatto economico stimato o risparmio sui costi energetici per quei settori",
+          "esempio_rientro": "Impatto economico stimato o risparmio sui costi energetici per quel settore",
           "chi_accede_in_chiaro": "Chi può accedere (imprese, processi produttivi, energivore, ecc.)",
           "come_funziona_sportello": "Modalità di accesso e scadenza",
           "cosa_fare_ora": "Passo pratico da fare subito"
         }},
         "INSTALLATORI": {{
-          "opportunita_cantieri": "Settori target e tecnologie coinvolte (Pompe di calore, Fotovoltaico, BESS, recupero termico)",
+          "opportunita_cantieri": "Settore target e tecnologie coinvolte (Pompe di calore, Fotovoltaico, BESS, recupero termico)",
           "procedure_adempimenti_ct": "Dettaglio pratico su procedure, vincoli tecnici e adempimenti (es. Portaltermico GSE, tempistiche 60gg, asseverazioni, diagnosi/APE, requisiti tecnici) per non perdere l'agevolazione",
           "leva_consulenza": "Perché conviene affidare la pratica a Enertekno prima di chiudere il preventivo col cliente",
           "scadenza": "Termini operativi"
@@ -871,7 +883,7 @@ def inoltra_a_canali(dati, url_fonte, fonte_originale):
     if "PMI" in schede and CANALI.get("PMI_ENERTEKNO"):
         s = schede["PMI"]
         settori_txt = s.get("settori_target") or settori_coinvolti
-        riga_settori = f"🎯 *Settori particolarmente coinvolti:*\n{settori_txt}\n\n" if settori_txt else ""
+        riga_settori = f"🎯 *Settore focus:*\n{settori_txt}\n\n" if settori_txt else ""
         msg_ek = (
             f"⚡ *{titolo_box}*\n"
             f"_{fonte_originale}_\n\n"
@@ -1075,7 +1087,6 @@ def pubblica_linkedin(testo_post, img_bytes=None, mime_type="image/jpeg", forza_
         print("    [LinkedIn SKIP] Limite giornaliero (1/giorno) o settimanale raggiunto.")
         return False
 
-    # Pulizia rigorosa: rimuove ogni eventuale link esterno e riferimenti a "link nel primo commento"
     testo_post = rimuovi_link_esterni(testo_post)
     testo_post = re.sub(r'Trovi il contatto WhatsApp diretto e la fonte ufficiale nel primo commento\s*👇?', '', testo_post, flags=re.IGNORECASE).strip()
 
@@ -1121,7 +1132,6 @@ def pubblica_linkedin(testo_post, img_bytes=None, mime_type="image/jpeg", forza_
         print(f"    [LinkedIn OK] Post zero-link pubblicato ({post_urn})")
         registra_post_social("linkedin")
 
-        # Primo commento SENZA link esterni per avviare la conversazione e dare il contatto diretto
         if post_urn:
             time.sleep(3)
             encoded_urn = quote(post_urn, safe="")
@@ -1129,7 +1139,7 @@ def pubblica_linkedin(testo_post, img_bytes=None, mime_type="image/jpeg", forza_
             comment_payload = {
                 "actor": person_urn,
                 "message": {
-                    "text": f"💬 Hai dubbi su come applicare queste misure nella tua azienda? Scrivici qui nei commenti oppure contattaci direttamente su WhatsApp al {WHATSAPP_DISPLAY} per un confronto tecnico con il team EnerTekno."
+                    "text": f"💬 Hai dubbi su come applicare queste misure nella tua azienda o nei progetti dei tuoi clienti? Scrivici qui nei commenti oppure contattaci direttamente su WhatsApp al {WHATSAPP_DISPLAY} per un confronto tecnico con il team EnerTekno."
                 }
             }
             c_resp = requests.post(comment_url, headers=headers, json=comment_payload, timeout=20)
@@ -1251,7 +1261,7 @@ def verifica_e_pubblica_alert_energivore():
                 f"• Rilievo dei profili di carico e verifica dei misuratori di reparto senza urgenze\n"
                 f"• Controllo requisiti di conformità ENEA / CSEA ed evitare sanzioni o perdita sgravi in bolletta\n"
                 f"• Trasformare l'obbligo normativo in interventi agevolabili con Conto Termico e incentivi\n\n"
-                f"Nella vostra azienda avete già avviato la raccolta dati per questa scadenza o state ancora definendo le priorità? Scrivetelo nei commenti 👇\n\n"
+                f"Chi gestisce uno stabilimento in questi settori – o segue le diagnosi lato tecnico – ha già avviato la raccolta dati o state ancora definendo le priorità? Confrontiamoci nei commenti 👇\n\n"
                 f"#EnerTekno #ImpreseEnergivore #DiagnosiEnergetica #EfficienzaEnergetica"
             )
 
