@@ -34,7 +34,7 @@ TELEGRAM_BOT_TOKEN = (os.getenv("TELEGRAM_BOT_TOKEN") or "").strip()
 WHATSAPP_NUMERO = "393517591236"
 WHATSAPP_DISPLAY = "+39 351 759 1236"
 
-NOME_EGE = "Il Tuo Nome e Cognome"  # <-- INSERISCI QUI IL TUO NOME E COGNOME REALE
+NOME_EGE = "Luca Benetton"
 CERTIFICAZIONE_EGE = "EGE Certificato UNI CEI 11339 (Settore Industriale e Civile)"
 SITO_ENERTEKNO = "https://www.enertekno.it"
 CARTELLA_GUIDE_AI = "guide_tecniche"
@@ -517,6 +517,8 @@ def gestisci_post_manuale_del_giorno():
     testo_linkedin = testo_pulito
     if "?" not in testo_linkedin:
         testo_linkedin += "\n\nQual è la vostra esperienza su questo tema in azienda? Confrontiamoci nei commenti 👇"
+    if "luca benetton" not in testo_linkedin.lower():
+        testo_linkedin += f"\n\nAnalisi a cura di {NOME_EGE} — Desk Tecnico EnerTekno | {CERTIFICAZIONE_EGE}."
 
     testo_facebook = testo_pulito
     if "whatsapp" not in testo_facebook.lower():
@@ -643,6 +645,7 @@ def elabora_comandi_telegram_in_arrivo():
             elif testo.startswith("/contatti"):
                 recapito = (
                     "📞 *DESK TECNICO ENERTEKNO & OBIETTIVO AMBIENTE*\n\n"
+                    f"👤 Referente Tecnico: {NOME_EGE} ({CERTIFICAZIONE_EGE})\n"
                     f"💬 WhatsApp Consulenza Pratiche: {WHATSAPP_DISPLAY}\n"
                     "✉️ Email: desk@enertekno.it | sostenibilita@obiettivoambiente.com"
                 )
@@ -875,7 +878,7 @@ def valuta_documento_con_ai(titolo, fonte, testo, allegati):
 - VERTICALIZZAZIONE SU UN SINGOLO SETTORE:
   - Se la notizia riguarda già un settore preciso (es. Agroalimentare, Plastica, Logistica, Hotel, Condomini), verticalizza su quel comparto.
   - Se la notizia è trasversale (es. Conto Termico, FER X, BESS, DL Bollette, CER), cala l'applicazione pratica esclusivamente su: "{settore_suggerito_oggi}", citando macchinari e criticità energetiche reali di quel settore.
-- LINKEDIN_POST (max 1.150 caratteri): Gancio forte sull'impatto economico/operativo, 3 punti elenco con numeri e dettagli tecnici (profili di carico, cumulabilità, requisiti GSE/ENEA), ZERO link esterni, domanda aperta finale rivolta sia a imprenditori sia a Energy Manager/tecnici, chiudi con la firma breve *"Analisi del Desk Tecnico EnerTekno | EGE UNI CEI 11339."* seguita da 4 hashtag pertinenti.
+- LINKEDIN_POST (max 1.150 caratteri): Gancio forte sull'impatto economico/operativo, 3 punti elenco con numeri e dettagli tecnici (profili di carico, cumulabilità, requisiti GSE/ENEA), ZERO link esterni, domanda aperta finale rivolta sia a imprenditori sia a Energy Manager/tecnici, chiudi con la firma breve *"Analisi a cura di {NOME_EGE} — Desk Tecnico EnerTekno | EGE UNI CEI 11339."* seguita da 4 hashtag pertinenti.
 - FACEBOOK_POST (max 950 caratteri): Post divulgativo ad alto valore tecnico, punti elenco concreti, ZERO link esterni, domanda diretta + invito a commentare o scrivere su WhatsApp al {WHATSAPP_DISPLAY}.
 - IMAGE_PROMPT: Descrizione fotografica in inglese (max 25 parole) coerente con il settore scelto, senza testo o loghi.
 
@@ -1263,10 +1266,10 @@ def salva_guida_tecnica_geo(dati):
 
 ### Come avviare una verifica di fattibilità con EnerTekno?
 {azione}  
-Contatto diretto Desk Tecnico EnerTekno: **WhatsApp {WHATSAPP_DISPLAY}** | Web: {SITO_ENERTEKNO}
+Contatto diretto Desk Tecnico EnerTekno ({NOME_EGE}): **WhatsApp {WHATSAPP_DISPLAY}** | Web: {SITO_ENERTEKNO}
 
 ---
-*Scheda tecnica redatta dal Desk Tecnico EnerTekno ({NOME_EGE}, {CERTIFICAZIONE_EGE}) — Consulenza energetica, Diagnosi Energetiche UNI CEI EN 16247, Conto Termico 3.0, FER X, Fotovoltaico e BESS.*
+*Scheda tecnica redatta da {NOME_EGE} ({CERTIFICAZIONE_EGE}) — Desk Tecnico EnerTekno: Consulenza energetica, Diagnosi Energetiche UNI CEI EN 16247, Conto Termico 3.0, FER X, Fotovoltaico e BESS.*
 """
 
     with open(percorso_guida, "w", encoding="utf-8") as f:
@@ -1402,7 +1405,7 @@ def pubblica_linkedin(testo_post, img_bytes=None, mime_type="image/jpeg", forza_
             comment_payload = {
                 "actor": person_urn,
                 "message": {
-                    "text": f"💬 Hai dubbi su come applicare queste misure nella tua azienda o nei progetti dei tuoi clienti? Scrivici qui nei commenti oppure contattaci direttamente su WhatsApp al {WHATSAPP_DISPLAY} per un confronto tecnico con il team EnerTekno ({NOME_EGE} — {CERTIFICAZIONE_EGE})."
+                    "text": f"💬 Hai dubbi su come applicare queste misure nella tua azienda o nei progetti dei tuoi clienti? Scrivici qui nei commenti oppure contattaci direttamente su WhatsApp al {WHATSAPP_DISPLAY} per un confronto tecnico con {NOME_EGE} ({CERTIFICAZIONE_EGE} — EnerTekno)."
                 }
             }
             c_resp = requests.post(comment_url, headers=headers, json=comment_payload, timeout=20)
@@ -1529,7 +1532,7 @@ def verifica_e_pubblica_alert_energivore():
                 f"• Controllo requisiti di conformità ENEA / CSEA ed evitare sanzioni o perdita sgravi in bolletta\n"
                 f"• Trasformare l'obbligo normativo in interventi agevolabili con Conto Termico e incentivi\n\n"
                 f"Chi gestisce uno stabilimento in questi settori – o segue le diagnosi lato tecnico – ha già avviato la raccolta dati o state ancora definendo le priorità? Confrontiamoci nei commenti 👇\n\n"
-                f"Analisi del Desk Tecnico EnerTekno | EGE UNI CEI 11339.\n"
+                f"Analisi a cura di {NOME_EGE} — Desk Tecnico EnerTekno | EGE UNI CEI 11339.\n"
                 f"#EnerTekno #ImpreseEnergivore #DiagnosiEnergetica #EfficienzaEnergetica"
             )
 
