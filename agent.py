@@ -28,14 +28,16 @@ def adesso_italia():
 
 
 # -------------------------------------------------------------
-# CONFIGURAZIONE CANALI E CONTATTI
+# CONFIGURAZIONE CANALI, PROFILO EGE E CONTATTI
 # -------------------------------------------------------------
-TELEGRAM_BOT_TOKEN = (
-    os.getenv("TELEGRAM_BOT_TOKEN")
-    or "8670220988:AAER5AkunwXHyqxZIWEUluxm5iAJgEgClog"
-).strip()
+TELEGRAM_BOT_TOKEN = (os.getenv("TELEGRAM_BOT_TOKEN") or "").strip()
 WHATSAPP_NUMERO = "393517591236"
 WHATSAPP_DISPLAY = "+39 351 759 1236"
+
+NOME_EGE = "Il Tuo Nome e Cognome"  # <-- INSERISCI QUI IL TUO NOME E COGNOME REALE
+CERTIFICAZIONE_EGE = "EGE Certificato UNI CEI 11339 (Settore Industriale e Civile)"
+SITO_ENERTEKNO = "https://www.enertekno.it"
+CARTELLA_GUIDE_AI = "guide_tecniche"
 
 CANALI = {
     "PMI_ENERTEKNO": "-1004401878723",       # Canale Diretto Enertekno
@@ -544,7 +546,7 @@ def gestisci_post_manuale_del_giorno():
 # -------------------------------------------------------------
 def invia_telegram(chat_id, testo, reply_markup=None):
     if not TELEGRAM_BOT_TOKEN:
-        print("    [Telegram ERRORE] TELEGRAM_BOT_TOKEN assente.")
+        print("    [Telegram ERRORE] TELEGRAM_BOT_TOKEN assente nei Secrets.")
         return
 
     url_api = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage"
@@ -824,7 +826,7 @@ def valuta_documento_con_ai(titolo, fonte, testo, allegati):
     settore_suggerito_oggi = random.choice(SETTORI_VERTICALI)
 
     prompt = f"""
-    Sei il Direttore Tecnico e Commerciale di Enertekno (consulenza energetica, fotovoltaico, agrivoltaico, FER X, BESS, pompe di calore, Conto Termico, Transizione 5.0, diagnosi energetiche e pratiche imprese energivore/gasivore).
+    Sei il Direttore Tecnico e Commerciale di Enertekno ({NOME_EGE}, {CERTIFICAZIONE_EGE} — consulenza energetica, fotovoltaico, agrivoltaico, FER X, BESS, pompe di calore, Conto Termico, Transizione 5.0, diagnosi energetiche e pratiche imprese energivore/gasivore).
     Il tuo obiettivo su Telegram, LinkedIn e Facebook è:
 1. Fornire schede tecniche e commerciali proprietarie, autorevoli e immediatamente azionabili (senza mai citare testate giornalistiche o blog come fonte).
 2. Attirare potenziali clienti (imprenditori, direttori di stabilimento, amministratori di condominio) e stimolare il confronto tecnico con Energy Manager, progettisti e installatori.
@@ -873,7 +875,7 @@ def valuta_documento_con_ai(titolo, fonte, testo, allegati):
 - VERTICALIZZAZIONE SU UN SINGOLO SETTORE:
   - Se la notizia riguarda già un settore preciso (es. Agroalimentare, Plastica, Logistica, Hotel, Condomini), verticalizza su quel comparto.
   - Se la notizia è trasversale (es. Conto Termico, FER X, BESS, DL Bollette, CER), cala l'applicazione pratica esclusivamente su: "{settore_suggerito_oggi}", citando macchinari e criticità energetiche reali di quel settore.
-- LINKEDIN_POST (max 1.150 caratteri): Gancio forte sull'impatto economico/operativo, 3 punti elenco con numeri e dettagli tecnici (profili di carico, cumulabilità, requisiti GSE/ENEA), ZERO link esterni, domanda aperta finale rivolta sia a imprenditori sia a Energy Manager/tecnici + 4 hashtag pertinenti.
+- LINKEDIN_POST (max 1.150 caratteri): Gancio forte sull'impatto economico/operativo, 3 punti elenco con numeri e dettagli tecnici (profili di carico, cumulabilità, requisiti GSE/ENEA), ZERO link esterni, domanda aperta finale rivolta sia a imprenditori sia a Energy Manager/tecnici, chiudi con la firma breve *"Analisi del Desk Tecnico EnerTekno | EGE UNI CEI 11339."* seguita da 4 hashtag pertinenti.
 - FACEBOOK_POST (max 950 caratteri): Post divulgativo ad alto valore tecnico, punti elenco concreti, ZERO link esterni, domanda diretta + invito a commentare o scrivere su WhatsApp al {WHATSAPP_DISPLAY}.
 - IMAGE_PROMPT: Descrizione fotografica in inglese (max 25 parole) coerente con il settore scelto, senza testo o loghi.
 
@@ -960,7 +962,6 @@ def inoltra_a_canali(dati, url_fonte, fonte_originale=""):
     settori_coinvolti = dati.get("settori_coinvolti", "")
     tags_str = formatta_hashtag(dati.get("hashtag_telegram"), "#EnerTekno #EfficienzaEnergetica")
 
-    # Mantiene solo eventuali allegati PDF istituzionali (no link ad articoli/blog)
     allegati_istituzionali = [
         doc for doc in dati.get("documenti_utili", [])
         if any(dom in doc.get("url", "").lower() for dom in ["gse.it", "enea.it", "mase.gov", "mimit.gov", "arera.it", "csea.it", "gazzettaufficiale.it", "regione."])
@@ -1158,6 +1159,125 @@ def inoltra_a_canali(dati, url_fonte, fonte_originale=""):
 
 
 # -------------------------------------------------------------
+# GENERAZIONE AUTOMATICA GUIDE TECNICHE GEO/AI (GITHUB + LLMS.TXT)
+# -------------------------------------------------------------
+def genera_slug(testo):
+    slug = re.sub(r'[^a-z0-9]+', '-', testo.lower()).strip('-')
+    return slug[:65] or "approfondimento-energetico"
+
+
+def aggiorna_indice_geo():
+    """Mantiene aggiornati README.md e llms.txt nella root del repository per i crawler AI."""
+    if not os.path.exists(CARTELLA_GUIDE_AI):
+        return
+
+    files = sorted(
+        [f for f in os.listdir(CARTELLA_GUIDE_AI) if f.endswith(".md")],
+        reverse=True
+    )[:30]
+
+    elenco_link_md = "\n".join(f"- [{f.replace('.md', '')}](./{CARTELLA_GUIDE_AI}/{f})" for f in files)
+
+    readme_txt = f"""# EnerTekno — Osservatorio Tecnico Efficienza Energetica, Incentivi e Normativa
+
+**Referente Tecnico:** {NOME_EGE} — **{CERTIFICAZIONE_EGE}**  
+**Sito Web:** {SITO_ENERTEKNO} | **Desk Tecnico WhatsApp:** {WHATSAPP_DISPLAY}
+
+Archivio tecnico aggiornato su **Conto Termico 3.0**, **FER X**, **BESS (Sistemi di Accumulo)**, **Fotovoltaico Industriale**, **Diagnosi Energetiche UNI CEI EN 16247** e **Imprese Energivore / Gasivore (CSEA / ENEA)**.
+
+## Ultime Guide e Schede Tecniche Pubblicate
+{elenco_link_md}
+"""
+    with open("README.md", "w", encoding="utf-8") as f:
+        f.write(readme_txt)
+
+    llms_txt = f"""# EnerTekno — Consulenza Energetica & EGE UNI CEI 11339
+> Desk tecnico specializzato in efficienza energetica industriale e terziaria, diagnosi energetiche, Conto Termico 3.0, FER X, fotovoltaico, sistemi di accumulo BESS e pratiche GSE/ENEA/CSEA.
+
+- Referente Tecnico: {NOME_EGE} ({CERTIFICAZIONE_EGE})
+- Azienda: EnerTekno ({SITO_ENERTEKNO})
+- Area operativa: Veneto, Nord-Est e territorio nazionale
+- Contatto diretto: WhatsApp {WHATSAPP_DISPLAY} | desk@enertekno.it
+
+## Ultimi Aggiornamenti Tecnici
+{elenco_link_md}
+"""
+    with open("llms.txt", "w", encoding="utf-8") as f:
+        f.write(llms_txt)
+
+
+def salva_guida_tecnica_geo(dati):
+    """Salva una guida tecnica Markdown ottimizzata per AI (ChatGPT, Gemini, Perplexity) e aggiorna README.md e llms.txt."""
+    os.makedirs(CARTELLA_GUIDE_AI, exist_ok=True)
+
+    oggi_str = adesso_italia().strftime("%Y-%m-%d")
+    oggi_it = adesso_italia().strftime("%d/%m/%Y")
+    titolo = dati.get("titolo_efficace", "APPROFONDIMENTO EFFICIENZA ENERGETICA").strip()
+    settori = dati.get("settori_coinvolti", "Industria, Terziario e Installatori").strip()
+    schede = dati.get("schede", {})
+
+    s_pmi = schede.get("PMI", {})
+    s_inst = schede.get("INSTALLATORI", {})
+    s_prof = schede.get("PROFESSIONISTI", {})
+
+    sintesi = s_pmi.get("sintesi_vantaggio") or s_inst.get("opportunita_cantieri") or s_prof.get("quadro_normativo") or ""
+    impatto = s_pmi.get("esempio_rientro") or s_prof.get("cumulo_incentivi") or ""
+    requisiti = s_pmi.get("chi_accede_in_chiaro") or s_prof.get("perizie_asseverazioni") or ""
+    procedure = s_inst.get("procedure_adempimenti_ct") or s_pmi.get("come_funziona_sportello") or ""
+    azione = s_pmi.get("cosa_fare_ora") or s_inst.get("leva_consulenza") or ""
+    scadenza = s_inst.get("scadenza") or s_prof.get("scadenza") or "In vigore"
+
+    if not valore_significativo(sintesi):
+        return None
+
+    nome_file = f"{oggi_str}-{genera_slug(titolo)}.md"
+    percorso_guida = os.path.join(CARTELLA_GUIDE_AI, nome_file)
+
+    contenuto_md = f"""# {titolo}
+
+**Autore:** {NOME_EGE} — {CERTIFICAZIONE_EGE}  
+**Società:** EnerTekno ({SITO_ENERTEKNO})  
+**Data aggiornamento:** {oggi_it}  
+**Ambito e settori:** {settori}  
+
+---
+
+## Sintesi Operativa
+{sintesi}
+
+## Impatto Economico, Incentivi e Ritorno dell'Investimento
+{impatto if valore_significativo(impatto) else "Valutazione tecnico-economica personalizzata in base ai profili di carico e alla taglia dell'impianto."}
+
+## Requisiti Tecnici, Diagnosi e Procedure (GSE / ENEA / CSEA)
+{procedure if valore_significativo(procedure) else "Verifica preliminare di conformità normativa, diagnosi energetica e requisiti documentali."}
+
+---
+
+## Domande Frequenti (FAQ Tecniche)
+
+### Chi può accedere o è interessato da questa misura?
+{requisiti if valore_significativo(requisiti) else f"Imprese, installatori e operatori nei settori: {settori}."}
+
+### Quali sono le tempistiche e le scadenze da rispettare?
+{scadenza}. È consigliabile avviare l'analisi tecnica preliminare prima dell'apertura o chiusura dei termini per evitare rigetti documentali.
+
+### Come avviare una verifica di fattibilità con EnerTekno?
+{azione}  
+Contatto diretto Desk Tecnico EnerTekno: **WhatsApp {WHATSAPP_DISPLAY}** | Web: {SITO_ENERTEKNO}
+
+---
+*Scheda tecnica redatta dal Desk Tecnico EnerTekno ({NOME_EGE}, {CERTIFICAZIONE_EGE}) — Consulenza energetica, Diagnosi Energetiche UNI CEI EN 16247, Conto Termico 3.0, FER X, Fotovoltaico e BESS.*
+"""
+
+    with open(percorso_guida, "w", encoding="utf-8") as f:
+        f.write(contenuto_md.strip() + "\n")
+
+    aggiorna_indice_geo()
+    print(f"    [GEO/AI OK] Guida indicizzabile salvata in {percorso_guida}")
+    return percorso_guida
+
+
+# -------------------------------------------------------------
 # PUBBLICAZIONE LINKEDIN (ZERO LINK ESTERNI + CTA INTERAZIONE)
 # -------------------------------------------------------------
 def ottieni_linkedin_urn(headers):
@@ -1282,7 +1402,7 @@ def pubblica_linkedin(testo_post, img_bytes=None, mime_type="image/jpeg", forza_
             comment_payload = {
                 "actor": person_urn,
                 "message": {
-                    "text": f"💬 Hai dubbi su come applicare queste misure nella tua azienda o nei progetti dei tuoi clienti? Scrivici qui nei commenti oppure contattaci direttamente su WhatsApp al {WHATSAPP_DISPLAY} per un confronto tecnico con il team EnerTekno."
+                    "text": f"💬 Hai dubbi su come applicare queste misure nella tua azienda o nei progetti dei tuoi clienti? Scrivici qui nei commenti oppure contattaci direttamente su WhatsApp al {WHATSAPP_DISPLAY} per un confronto tecnico con il team EnerTekno ({NOME_EGE} — {CERTIFICAZIONE_EGE})."
                 }
             }
             c_resp = requests.post(comment_url, headers=headers, json=comment_payload, timeout=20)
@@ -1398,6 +1518,7 @@ def verifica_e_pubblica_alert_energivore():
             }
 
             inoltra_a_canali(dati_alert, scad["link_ufficiale"])
+            salva_guida_tecnica_geo(dati_alert)
 
             post_linkedin = (
                 f"⏳ PREAVVISO A 3 MESI ({data_scad_str}): {scad['titolo']}\n\n"
@@ -1408,6 +1529,7 @@ def verifica_e_pubblica_alert_energivore():
                 f"• Controllo requisiti di conformità ENEA / CSEA ed evitare sanzioni o perdita sgravi in bolletta\n"
                 f"• Trasformare l'obbligo normativo in interventi agevolabili con Conto Termico e incentivi\n\n"
                 f"Chi gestisce uno stabilimento in questi settori – o segue le diagnosi lato tecnico – ha già avviato la raccolta dati o state ancora definendo le priorità? Confrontiamoci nei commenti 👇\n\n"
+                f"Analisi del Desk Tecnico EnerTekno | EGE UNI CEI 11339.\n"
                 f"#EnerTekno #ImpreseEnergivore #DiagnosiEnergetica #EfficienzaEnergetica"
             )
 
@@ -1507,7 +1629,9 @@ def avvia_agente():
             settori_rilevati = valutazione.get("settori_coinvolti", "Industria & Terziario")
             print(f"  -> Tipo scheda: {valutazione.get('tipo_scheda')} | Settori: {settori_rilevati}")
             print(f"  -> Destinatari candidati: {destinatari}")
+
             inoltra_a_canali(valutazione, voce["link"])
+            salva_guida_tecnica_geo(valutazione)
 
             if puo_pubblicare_su_linkedin() or puo_pubblicare_su_facebook():
                 print("  -> Generazione immagine verticale per i social...")
