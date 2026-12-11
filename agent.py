@@ -14,11 +14,11 @@ from PIL import Image, ImageDraw, ImageFont
 from urllib.parse import urlparse, urlunparse, urljoin, quote
 from google import genai
 from google.genai import types
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, date
 from zoneinfo import ZoneInfo
 
 # -------------------------------------------------------------
-# FUSO ORARIO ITALIANO (EVITA Sfasamenti UTC SU GITHUB ACTIONS)
+# FUSO ORARIO ITALIANO (EVITA SFASAMENTI UTC SU GITHUB ACTIONS)
 # -------------------------------------------------------------
 TZ_ITALIA = ZoneInfo("Europe/Rome")
 
@@ -30,8 +30,6 @@ def adesso_italia():
 # -------------------------------------------------------------
 # CONFIGURAZIONE CANALI E CONTATTI
 # -------------------------------------------------------------
-# Nota sicurezza: salva il token nei Secrets di GitHub come TELEGRAM_BOT_TOKEN
-# e poi rimuovi la stringa di fallback qui sotto dopo averlo rigenerato su BotFather.
 TELEGRAM_BOT_TOKEN = (
     os.getenv("TELEGRAM_BOT_TOKEN")
     or "8670220988:AAER5AkunwXHyqxZIWEUluxm5iAJgEgClog"
@@ -121,26 +119,30 @@ SCADENZE_ENERGIVORE = [
 ]
 
 # -------------------------------------------------------------
-# PRE-FILTRI TEMATICI STRETTI & BLACKLIST INFRASTRUTTURE / EVENTI
+# PRE-FILTRI TEMATICI AMPLIATI (FER X, CER, DL BOLLETTE, BESS)
 # -------------------------------------------------------------
 PAROLE_CORE_ENERGIA = [
     "efficienza energetica", "transizione energetica", "bess",
-    "fotovolt", "pompa di calore", "pompe di calore", "conto termico",
+    "fotovolt", "agrivoltaic", "pompa di calore", "pompe di calore", "conto termico",
     "processi produttivi", "processo produttivo", "diagnosi energetica",
     "accumulo", "batterie", "storage", "transizione 5.0", "cer",
     "comunità energet", "cogeneraz", "recupero termico", "inverter",
     "bems", "auditing energetico", "uni cei en 16247", "ecobonus",
     "detrazioni fiscali", "detrazione", "rinnovabil", "energivor", "gasivor",
-    "caro energia", "bollette", "autoconsumo", "sostenibilità energetica"
+    "caro energia", "bollette", "bolletta", "autoconsumo", "sostenibilità energetica",
+    "fer x", "fer-x", "ferx", "aste gse", "tariffa incentivante",
+    "autoconsumo diffuso", "distretti energetici", "energia elettrica"
 ]
 
 PAROLE_CONTESTO_NORMATIVO = [
     "bando", "incentiv", "fondo perduto", "credito d'imposta", "pnrr",
     "agevolaz", "contribut", "finanziament", "avviso", "decreto",
-    "legge di bilancio", "manovra", "voucher", "cciaa", "camera di commercio",
-    "circolare", "regole operative", "portaltermico", "gse", "enea",
-    "arera", "csea", "norma cei", "norma uni", "delibera", "dgr", "scadenza",
-    "investiment", "risparmio", "impiant", "mercato", "prezz", "interpello"
+    "dl ", "d.l.", "dm ", "d.m.", "ddl", "legge di bilancio", "manovra",
+    "voucher", "cciaa", "camera di commercio", "circolare", "regole",
+    "portaltermico", "gse", "enea", "arera", "csea", "norma", "delibera",
+    "dgr", "scadenza", "investiment", "risparmio", "impiant", "mercato",
+    "prezz", "interpello", "tariff", "asta", "aste", "cumul", "tetto",
+    "sgrav", "oneri di sistema"
 ]
 
 PAROLE_ESCLUSIONE = [
@@ -514,7 +516,7 @@ def invia_telegram(chat_id, testo, reply_markup=None):
     try:
         r = requests.post(url_api, json=payload, timeout=15)
         if r.status_code != 200:
-            print(f"    [Telegram WARN] Markdown fallito su {chat_id} ({r.status_code}: {r.text}), riprovo testo normale...")
+            print(f"    [Telegram WARN] Markdown fallito su {chat_id} ({r.status_code}), riprovo testo normale...")
             payload.pop("parse_mode", None)
             r2 = requests.post(url_api, json=payload, timeout=15)
             print(f"    [Telegram] Fallback testo normale su {chat_id} (Status: {r2.status_code})")
@@ -537,7 +539,6 @@ def elabora_comandi_telegram_in_arrivo():
     try:
         r = requests.get(url, timeout=10)
         if r.status_code != 200:
-            print(f"    [Telegram getUpdates WARN] Status {r.status_code}: {r.text}")
             return
         aggiornamenti = r.json().get("result", [])
         if not aggiornamenti:
@@ -559,7 +560,7 @@ def elabora_comandi_telegram_in_arrivo():
                 guida = (
                     "⚡ *DESK ENERGETICO ENERTEKNO & OBIETTIVO AMBIENTE*\n\n"
                     "Comandi disponibili:\n"
-                    "🔍 `/cerca <parola>` : cerca bandi e misure archiviate (es. `/cerca bess`, `/cerca conto termico`)\n"
+                    "🔍 `/cerca <parola>` : cerca bandi e misure archiviate (es. `/cerca bess`, `/cerca fer x`)\n"
                     "🔧 `/contotermico` : checklist procedure e adempimenti Conto Termico 3.0 per installatori\n"
                     "📞 `/contatti` : recapiti diretti per consulenza su pratiche GSE/ENEA e diagnosi"
                 )
@@ -607,7 +608,7 @@ def elabora_comandi_telegram_in_arrivo():
 
 
 # -------------------------------------------------------------
-# PRE-FILTRO LOCALE STRETTO
+# PRE-FILTRO LOCALE AMPLIATO
 # -------------------------------------------------------------
 def ha_attinenza_stretta(titolo, testo):
     contenuto = (titolo + " " + testo).lower()
@@ -633,6 +634,7 @@ def estrai_novita_fonti():
     siti_prioritari = [
         {"url": "https://www.gse.it/servizi-per-te/efficienza-energetica/conto-termico", "fonte": "GSE - Conto Termico"},
         {"url": "https://www.gse.it/servizi-per-te/attuazione-misure-pnrr/transizione-5-0", "fonte": "GSE - Transizione 5.0"},
+        {"url": "https://www.gse.it/servizi-per-te/fonti-rinnovabili/fer-x-transitorio", "fonte": "GSE - FER X"},
         {"url": "https://www.gse.it/media/avvisi", "fonte": "GSE - Avvisi & Regole Operative"},
         {"url": "https://www.mase.gov.it/bandi", "fonte": "MASE - Bandi & Decreti Energia"},
         {"url": "https://www.mimit.gov.it/it/notizie-stampa", "fonte": "MIMIT - Incentivi & Transizione Imprese"},
@@ -665,9 +667,10 @@ def estrai_novita_fonti():
 
                 if len(testo) > 12 and any(k in stringa_controllo for k in [
                     'efficienza energetica', 'transizione energetica', 'bess',
-                    'fotovolt', 'pompa di calore', 'pompe di calore', 'conto termico',
-                    'accumulo', 'batterie', 'transizione 5.0', 'cer', 'diagnosi energetica',
-                    'energivor', 'gasivor', 'csea',
+                    'fotovolt', 'agrivoltaic', 'pompa di calore', 'pompe di calore',
+                    'conto termico', 'accumulo', 'batterie', 'transizione 5.0',
+                    'cer', 'diagnosi energetica', 'energivor', 'gasivor', 'csea',
+                    'fer x', 'fer-x', 'ferx', 'aste gse', 'bollett',
                     'legge di bilancio', 'manovra', 'bando', 'contribut', 'voucher', 'incentiv'
                 ]):
                     if href.startswith('/'):
@@ -709,7 +712,7 @@ def estrai_novita_fonti():
     for feed in feed_rss:
         try:
             dati = feedparser.parse(feed['url'])
-            for voce in dati.entries[:5]:
+            for voce in dati.entries[:10]:
                 if hasattr(voce, 'link'):
                     novita_secondarie.append({
                         "id": voce.link,
@@ -720,7 +723,6 @@ def estrai_novita_fonti():
         except Exception:
             pass
 
-    # Alterna RSS freschi e siti istituzionali in modo che le notizie recenti abbiano priorità
     random.shuffle(novita_secondarie)
     return novita_secondarie + novita_prioritarie
 
@@ -778,7 +780,7 @@ def valuta_documento_con_ai(titolo, fonte, testo, allegati):
     settore_suggerito_oggi = random.choice(SETTORI_VERTICALI)
 
     prompt = f"""
-    Sei il Direttore Tecnico e Commerciale di Enertekno (consulenza energetica, fotovoltaico, BESS, pompe di calore, Conto Termico, Transizione 5.0, diagnosi energetiche e pratiche imprese energivore/gasivore).
+    Sei il Direttore Tecnico e Commerciale di Enertekno (consulenza energetica, fotovoltaico, agrivoltaico, FER X, BESS, pompe di calore, Conto Termico, Transizione 5.0, diagnosi energetiche e pratiche imprese energivore/gasivore).
     Il tuo obiettivo su LinkedIn e Facebook è duplice:
 1. Attirare e convertire POTENZIALI CLIENTI (imprenditori, titolari, direttori di stabilimento, amministratori di condominio) parlando dei loro impianti e del ritorno economico.
 2. Stimolare il confronto tecnico con PROFESSIONISTI (Energy Manager, ingegneri, progettisti, installatori) così che i potenziali clienti vedano interazioni autorevoli sotto i post.
@@ -795,12 +797,13 @@ def valuta_documento_con_ai(titolo, fonte, testo, allegati):
     CRITERI TASSATIVI DI AMMISSIONE (SE NON RIENTRA QUI, RISPONDI {{"pertinente": false}}):
 1. TEMI AMMESSI:
   - Efficienza energetica (inclusa efficienza energetica nei processi produttivi / industriali).
-  - Transizione energetica (Transizione 5.0, CER).
+  - Transizione energetica (Transizione 5.0, CER / Comunità Energetiche Rinnovabili, autoconsumo diffuso).
+  - FER X (decreto FER X transitorio e definitivo, aste GSE, tariffe incentivanti per fotovoltaico, agrivoltaico e rinnovabili).
   - BESS (sistemi di accumulo elettrochimico / batterie).
-  - Fotovoltaico e Pompe di calore.
+  - Fotovoltaico, Agrivoltaico e Pompe di calore.
   - Conto Termico (2.0 / 3.0) e relative procedure/adempimenti GSE.
   - Imprese Energivore / Gasivore (elenchi CSEA, condizionalità green D.M. 256/2024, Diagnosi Energetiche D.Lgs. 102/2014 / UNI CEI EN 16247 / ENEA).
-  - Bandi, incentivi, interpelli fiscali e normative tecniche di riferimento (CEI, UNI, GSE, ENEA, ARERA, CSEA).
+  - DL Bollette, caro energia, sgravi oneri di sistema, bandi, incentivi, interpelli fiscali e normative tecniche di riferimento (CEI, UNI, GSE, ENEA, ARERA, CSEA).
   - Legge di Bilancio / Manovra: SOLO nella parte dedicata agli aiuti/detrazioni/incentivi alle imprese e ai cittadini/famiglie in materia di efficienza energetica, transizione energetica, pompe di calore, fotovoltaico, BESS.
 2. ESCLUSIONE ASSOLUTA (pertinente: false):
   - Premi, concorsi a premi, giurie, convegni, webinar, fiere, tavole rotonde o eventi promozionali privi di incentivi/bandi o regole operative.
@@ -810,11 +813,11 @@ def valuta_documento_con_ai(titolo, fonte, testo, allegati):
     REGOLE DI VERTICALIZZAZIONE E STILE:
 - VERTICALIZZAZIONE OBBLIGATORIA SU UN SINGOLO SETTORE:
   - Se la notizia riguarda già un settore preciso (es. arriva da FoodWeb -> Agroalimentare; Plastix -> Plastica/Gomma; Logisticamente -> Logistica/Freddo; TTG -> Hotel), verticalizza l'intero post su quel comparto.
-  - Se la notizia è trasversale (es. decreto Conto Termico, BESS, interpello fiscale, prezzi energia), NON fare elenchi generici di 4-5 settori diversi: cala l'applicazione pratica esclusivamente su questo settore verticale: "{settore_suggerito_oggi}", citando i macchinari e le criticità energetiche tipiche di quelle aziende (es. forni/essiccatoi nei pastifici, celle frigorifere nella logistica, presse/estrusori nella plastica, centrali termiche negli hotel/condomini).
+  - Se la notizia è trasversale (es. decreto Conto Termico, FER X, BESS, DL Bollette, interpello fiscale, CER), NON fare elenchi generici di 4-5 settori diversi: cala l'applicazione pratica esclusivamente su questo settore verticale: "{settore_suggerito_oggi}", citando i macchinari e le criticità energetiche tipiche di quelle aziende (es. forni/essiccatoi nei pastifici, celle frigorifere nella logistica, presse/estrusori nella plastica, centrali termiche negli hotel/condomini).
 - Linguaggio chiaro, zero burocratese. Estrai già i numeri chiave, aliquote, requisiti e scadenze così l'utente trova tutto nel post senza dover cliccare fuori.
 - Se è una bozza di Legge di Bilancio / DDL non ancora approvato in via definitiva, imposta categoria = "ANTICIPAZIONE_MANOVRA".
 - SPECIFICO PER IL CANALE "INSTALLATORI":
-      Focus massimo su procedure, vincoli tecnici e adempimenti pratici (es. Portaltermico GSE, 60 giorni fine lavori, catalogo apparecchi, obbligo abbinamento FV+BESS a pompa di calore nel Conto Termico 3.0, diagnosi/APE, pratiche ENEA) formulati per spingere l'installatore a chiedere consulenza tecnica a Enertekno per gestire la pratica del suo cliente.
+      Focus massimo su procedure, vincoli tecnici e adempimenti pratici (es. Portaltermico GSE, 60 giorni fine lavori, catalogo apparecchi, obbligo abbinamento FV+BESS a pompa di calore nel Conto Termico 3.0, registri/aste FER X, diagnosi/APE, pratiche ENEA) formulati per spingere l'installatore a chiedere consulenza tecnica a Enertekno per gestire la pratica del suo cliente.
 - SPECIFICO PER "LINKEDIN_POST" (solo a nome EnerTekno):
       Post B2B autorevole e verticalizzato sul singolo settore scelto (max 1.150 caratteri):
 - Righe 1-2: Gancio forte sull'impatto economico o operativo per l'imprenditore di quel settore.
@@ -830,7 +833,7 @@ def valuta_documento_con_ai(titolo, fonte, testo, allegati):
 
     Smistamento target Telegram:
 - Se bando/incentivo solo per PRIVATI, CONDOMINI o FAMIGLIE (no imprese): compila SOLO "INSTALLATORI" e "PROFESSIONISTI".
-- Se per IMPRESE / PROCESSI PRODUTTIVI / ENERGIVORE / MANOVRA / CONTO TERMICO: compila "PMI", "INSTALLATORI", "PROFESSIONISTI".
+- Se per IMPRESE / PROCESSI PRODUTTIVI / ENERGIVORE / FER X / DL BOLLETTE / CONTO TERMICO: compila "PMI", "INSTALLATORI", "PROFESSIONISTI".
 - Se specificatamente per PA (escluso infrastrutture pubbliche): compila "ENTI".
 
     Compila il JSON:
@@ -1271,10 +1274,10 @@ def verifica_e_pubblica_alert_energivore():
 
     for scad in SCADENZE_ENERGIVORE:
         anno_target = oggi.year
-        data_scad = date_safe(anno_target, scad["mese_scadenza"], scad["giorno_scadenza"])
+        data_scad = date(anno_target, scad["mese_scadenza"], scad["giorno_scadenza"])
         if data_scad < oggi:
             anno_target += 1
-            data_scad = date_safe(anno_target, scad["mese_scadenza"], scad["giorno_scadenza"])
+            data_scad = date(anno_target, scad["mese_scadenza"], scad["giorno_scadenza"])
 
         giorni_mancanti = (data_scad - oggi).days
         id_alert = f"ALERT_ENERGIVORE_{scad['codice']}_{anno_target}"
@@ -1342,11 +1345,6 @@ def verifica_e_pubblica_alert_energivore():
             return True
 
     return False
-
-
-def date_safe(anno, mese, giorno):
-    from datetime import date
-    return date(anno, mese, giorno)
 
 
 # -------------------------------------------------------------
