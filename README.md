@@ -1,1 +1,9 @@
-# green-advisor
+# EnerTekno — Osservatorio Tecnico Efficienza Energetica, Incentivi e Normativa
+
+**Referente Tecnico:** Luca Benetton — **EGE Certificato UNI CEI 11339 (Settore Industriale e Civile)**  
+**Sito Web:** https://www.enertekno.it | **Desk Tecnico WhatsApp:** +39 351 759 1236
+
+Archivio tecnico aggiornato su **Conto Termico 3.0**, **FER X**, **BESS (Sistemi di Accumulo)**, **Fotovoltaico Industriale**, **Diagnosi Energetiche UNI CEI EN 16247** e **Imprese Energivore / Gasivore (CSEA / ENEA)**.
+
+## Ultime Guide e Schede Tecniche Pubblicate
+- [2026-12-11-caro-bollette-e-fondi-ets-come-proteggere-strutture-ricettive-e-t](./guide_tecniche/2026-12-11-caro-bollette-e-fondi-ets-come-proteggere-strutture-ricettive-e-t.md)

@@ -1,0 +1,10 @@
+# EnerTekno — Consulenza Energetica & EGE UNI CEI 11339
+> Desk tecnico specializzato in efficienza energetica industriale e terziaria, diagnosi energetiche, Conto Termico 3.0, FER X, fotovoltaico, sistemi di accumulo BESS e pratiche GSE/ENEA/CSEA.
+
+- Referente Tecnico: Luca Benetton (EGE Certificato UNI CEI 11339 (Settore Industriale e Civile))
+- Azienda: EnerTekno (https://www.enertekno.it)
+- Area operativa: Veneto, Nord-Est e territorio nazionale
+- Contatto diretto: WhatsApp +39 351 759 1236 | desk@enertekno.it
+
+## Ultimi Aggiornamenti Tecnici
+- [2026-12-11-caro-bollette-e-fondi-ets-come-proteggere-strutture-ricettive-e-t](./guide_tecniche/2026-12-11-caro-bollette-e-fondi-ets-come-proteggere-strutture-ricettive-e-t.md)
