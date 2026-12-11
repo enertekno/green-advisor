@@ -55,6 +55,10 @@ LINKEDIN_PERSON_URN = (os.getenv("LINKEDIN_PERSON_URN") or "").strip()
 FB_PAGE_ID = (os.getenv("FB_PAGE_ID") or "").strip()
 FB_PAGE_ACCESS_TOKEN = (os.getenv("FB_PAGE_ACCESS_TOKEN") or "").strip()
 
+WP_URL = (os.getenv("WP_URL") or "").strip().rstrip("/")
+WP_USER = (os.getenv("WP_USER") or "").strip()
+WP_APP_PASSWORD = (os.getenv("WP_APP_PASSWORD") or "").strip()
+
 MODELLI_DISPONIBILI = [
     "gemini-3.8-flash",
     "gemini-2.5-flash",
@@ -412,7 +416,7 @@ def scrivi_stato_bot(chiave, valore):
 
 
 # -------------------------------------------------------------
-# GENERAZIONE IMMAGINE PER I POST SOCIAL
+# GENERAZIONE IMMAGINE PER I POST SOCIAL E WORDPRESS
 # -------------------------------------------------------------
 def genera_card_grafica_fallback(titolo_box, etichetta_settore="ENERTEKNO • NEWS"):
     w, h = 1200, 675
@@ -1288,6 +1292,138 @@ Contatto diretto Desk Tecnico EnerTekno ({NOME_EGE}): **WhatsApp {WHATSAPP_DISPL
 
 
 # -------------------------------------------------------------
+# PUBBLICAZIONE BOZZA ARTICOLO SU WORDPRESS (CON SCHEMA FAQ PER AI)
+# -------------------------------------------------------------
+def pubblica_bozza_wordpress(dati, img_bytes=None, mime_type="image/png", stato_articolo="draft"):
+    """Crea un articolo su WordPress (in bozza 'draft' o 'publish') con immagine e Schema.org FAQPage."""
+    if not WP_URL or not WP_USER or not WP_APP_PASSWORD:
+        return None
+
+    auth = (WP_USER, WP_APP_PASSWORD)
+    titolo = dati.get("titolo_efficace", "Approfondimento Efficienza Energetica").strip()
+    settori = dati.get("settori_coinvolti", "Industria, Terziario e Installatori").strip()
+    schede = dati.get("schede", {})
+
+    s_pmi = schede.get("PMI", {})
+    s_inst = schede.get("INSTALLATORI", {})
+    s_prof = schede.get("PROFESSIONISTI", {})
+
+    sintesi = s_pmi.get("sintesi_vantaggio") or s_inst.get("opportunita_cantieri") or s_prof.get("quadro_normativo") or ""
+    impatto = s_pmi.get("esempio_rientro") or s_prof.get("cumulo_incentivi") or ""
+    requisiti = s_pmi.get("chi_accede_in_chiaro") or s_prof.get("perizie_asseverazioni") or ""
+    procedure = s_inst.get("procedure_adempimenti_ct") or s_pmi.get("come_funziona_sportello") or ""
+    azione = s_pmi.get("cosa_fare_ora") or s_inst.get("leva_consulenza") or ""
+    scadenza = s_inst.get("scadenza") or s_prof.get("scadenza") or "Misura attualmente in vigore"
+
+    if not valore_significativo(sintesi):
+        return None
+
+    featured_media_id = None
+    if img_bytes:
+        try:
+            ext = "png" if mime_type == "image/png" else "jpg"
+            nome_img = f"enertekno-{genera_slug(titolo)[:40]}.{ext}"
+            media_headers = {
+                "Content-Disposition": f'attachment; filename="{nome_img}"',
+                "Content-Type": mime_type
+            }
+            r_media = requests.post(
+                f"{WP_URL}/wp-json/wp/v2/media",
+                auth=auth,
+                headers=media_headers,
+                data=img_bytes,
+                timeout=30
+            )
+            if r_media.status_code in (200, 201):
+                featured_media_id = r_media.json().get("id")
+        except Exception as e:
+            print(f"    [WordPress Media WARN] {e}")
+
+    risposta_faq_1 = requisiti if valore_significativo(requisiti) else f"Imprese, installatori e operatori nei settori: {settori}."
+    risposta_faq_2 = f"{scadenza}. È consigliabile avviare la verifica tecnica preliminare per rispettare tutti i requisiti documentali GSE/ENEA."
+    risposta_faq_3 = f"{azione} Contatta il Desk Tecnico EnerTekno ({NOME_EGE}) su WhatsApp al {WHATSAPP_DISPLAY}."
+
+    schema_faq = {
+        "@context": "https://schema.org",
+        "@type": "FAQPage",
+        "mainEntity": [
+            {
+                "@type": "Question",
+                "name": f"Chi può accedere o è interessato da: {titolo}?",
+                "acceptedAnswer": {"@type": "Answer", "text": risposta_faq_1}
+            },
+            {
+                "@type": "Question",
+                "name": "Quali sono le tempistiche e gli adempimenti tecnici previsti?",
+                "acceptedAnswer": {"@type": "Answer", "text": risposta_faq_2}
+            },
+            {
+                "@type": "Question",
+                "name": "Come richiedere uno studio di fattibilità o supporto pratiche a EnerTekno?",
+                "acceptedAnswer": {"@type": "Answer", "text": risposta_faq_3}
+            }
+        ]
+    }
+
+    html_articolo = f"""
+<p><em>Analisi tecnica a cura di <strong>{NOME_EGE}</strong> — {CERTIFICAZIONE_EGE} | Desk Tecnico <strong>EnerTekno</strong></em></p>
+<p><strong>Ambito e settori coinvolti:</strong> {settori}</p>
+
+<h2>Sintesi Operativa</h2>
+<p>{sintesi}</p>
+
+<h2>Impatto Economico, Incentivi e Ritorno dell'Investimento</h2>
+<p>{impatto if valore_significativo(impatto) else "Valutazione tecnico-economica personalizzata in base ai profili di carico e alla taglia dell'impianto."}</p>
+
+<h2>Requisiti Tecnici e Procedure Operative (GSE / ENEA / CSEA)</h2>
+<p>{procedure if valore_significativo(procedure) else "Verifica preliminare di conformità normativa, diagnosi energetica e requisiti documentali."}</p>
+
+<hr />
+
+<h2>Domande Frequenti (FAQ Tecniche)</h2>
+<h3>Chi può accedere o è interessato da questa misura?</h3>
+<p>{risposta_faq_1}</p>
+
+<h3>Quali sono le tempistiche e le scadenze da rispettare?</h3>
+<p>{risposta_faq_2}</p>
+
+<h3>Come avviare una verifica con EnerTekno?</h3>
+<p>{azione}<br />
+Contatto diretto Desk Tecnico EnerTekno: <strong>WhatsApp {WHATSAPP_DISPLAY}</strong></p>
+
+<script type="application/ld+json">
+{json.dumps(schema_faq, ensure_ascii=False)}
+</script>
+"""
+
+    payload_post = {
+        "title": titolo,
+        "content": html_articolo.strip(),
+        "status": stato_articolo
+    }
+    if featured_media_id:
+        payload_post["featured_media"] = featured_media_id
+
+    try:
+        r_post = requests.post(
+            f"{WP_URL}/wp-json/wp/v2/posts",
+            auth=auth,
+            json=payload_post,
+            timeout=25
+        )
+        if r_post.status_code in (200, 201):
+            link_post = r_post.json().get("link")
+            print(f"    [WordPress OK] Articolo creato ({stato_articolo}): {link_post}")
+            return link_post
+        else:
+            print(f"    [WordPress ERRORE] {r_post.status_code}: {r_post.text}")
+    except Exception as e:
+        print(f"    [WordPress ERRORE] {e}")
+
+    return None
+
+
+# -------------------------------------------------------------
 # PUBBLICAZIONE LINKEDIN (ZERO LINK ESTERNI + CTA INTERAZIONE)
 # -------------------------------------------------------------
 def ottieni_linkedin_urn(headers):
@@ -1559,6 +1695,7 @@ def verifica_e_pubblica_alert_energivore():
 
             pubblica_linkedin(post_linkedin, img_bytes=img_bytes, mime_type=mime_type)
             pubblica_facebook(post_facebook, img_bytes=img_bytes, mime_type=mime_type)
+            pubblica_bozza_wordpress(dati_alert, img_bytes=img_bytes, mime_type=mime_type, stato_articolo="draft")
 
             registra_elemento(id_alert, tipologia='alert_energivore')
             return True
@@ -1643,19 +1780,20 @@ def avvia_agente():
             inoltra_a_canali(valutazione, voce["link"])
             salva_guida_tecnica_geo(valutazione)
 
-            if puo_pubblicare_su_linkedin() or puo_pubblicare_su_facebook():
-                print("  -> Generazione immagine verticale per i social...")
-                img_bytes, mime_type = genera_immagine_social(
-                    valutazione.get("image_prompt", voce["titolo"]),
-                    valutazione.get("titolo_efficace", voce["titolo"]),
-                    valutazione.get("settore_badge", "EFFICIENZA ENERGETICA")
-                )
+            img_bytes, mime_type = genera_immagine_social(
+                valutazione.get("image_prompt", voce["titolo"]),
+                valutazione.get("titolo_efficace", voce["titolo"]),
+                valutazione.get("settore_badge", "EFFICIENZA ENERGETICA")
+            )
 
+            pubblica_bozza_wordpress(valutazione, img_bytes=img_bytes, mime_type=mime_type, stato_articolo="draft")
+
+            if puo_pubblicare_su_linkedin() or puo_pubblicare_su_facebook():
                 print("  -> Pubblicazione Social (LinkedIn & Facebook EnerTekno - Zero Link)...")
                 pubblica_linkedin(valutazione.get("linkedin_post", ""), img_bytes=img_bytes, mime_type=mime_type)
                 pubblica_facebook(valutazione.get("facebook_post", ""), img_bytes=img_bytes, mime_type=mime_type)
             else:
-                print("  -> [Social SKIP] Limite di 1 post social al giorno già raggiunto: inviato solo su Telegram.")
+                print("  -> [Social SKIP] Limite di 1 post social al giorno già raggiunto: inviato solo su Telegram e WordPress.")
 
             conteggio_inviati_sessione += 1
             registra_elemento(id_elemento, tipologia='notizia_o_bando')
