@@ -56,8 +56,9 @@ FB_PAGE_ID = (os.getenv("FB_PAGE_ID") or "").strip()
 FB_PAGE_ACCESS_TOKEN = (os.getenv("FB_PAGE_ACCESS_TOKEN") or "").strip()
 
 MODELLI_DISPONIBILI = [
+    "gemini-3.8-flash",
     "gemini-2.5-flash",
-    "gemini-2.0-flash"
+    "gemini-2.5-flash-lite"
 ]
 
 MAX_NOTIFICHE_GIORNALIERE = 3     # Max 3 schede Telegram al giorno
@@ -144,7 +145,7 @@ PAROLE_CONTESTO_NORMATIVO = [
     "portaltermico", "gse", "enea", "arera", "csea", "norma", "delibera",
     "dgr", "scadenza", "investiment", "risparmio", "impiant", "mercato",
     "prezz", "interpello", "tariff", "asta", "aste", "cumul", "tetto",
-    "sgrav", "oneri di sistema"
+    "sgrav", "oneri di sistema", "modulo", "moduli", "distrett"
 ]
 
 PAROLE_ESCLUSIONE = [
@@ -564,7 +565,7 @@ def invia_telegram(chat_id, testo, reply_markup=None):
     try:
         r = requests.post(url_api, json=payload, timeout=15)
         if r.status_code != 200:
-            print(f"    [Telegram WARN] Markdown fallito su {chat_id} ({r.status_code}), riprovo testo normale...")
+            print(f"    [Telegram WARN] Markdown fallito su {chat_id} ({r.status_code}: {r.text}), riprovo testo normale...")
             payload.pop("parse_mode", None)
             r2 = requests.post(url_api, json=payload, timeout=15)
             print(f"    [Telegram] Fallback testo normale su {chat_id} (Status: {r2.status_code})")
@@ -934,24 +935,30 @@ def valuta_documento_con_ai(titolo, fonte, testo, allegati):
     parti_contenuto.append(prompt)
 
     for mod in MODELLI_DISPONIBILI:
-        try:
-            print(f"    [AI] Valutazione verticale con {mod}...")
-            response = client.models.generate_content(
-                model=mod,
-                contents=parti_contenuto,
-                config=types.GenerateContentConfig(response_mime_type="application/json"),
-            )
-            raw_text = response.text.strip()
-            time.sleep(8)
-            return json.loads(raw_text)
-        except Exception as e:
-            err = str(e)
-            print(f"    [AI ERRORE {mod}] {err}")
-            if "429" in err or "quota" in err.lower():
-                time.sleep(20)
-            continue
+        for tentativo in range(2):
+            try:
+                print(f"    [AI] Valutazione verticale con {mod}...")
+                response = client.models.generate_content(
+                    model=mod,
+                    contents=parti_contenuto,
+                    config=types.GenerateContentConfig(response_mime_type="application/json"),
+                )
+                raw_text = response.text.strip()
+                time.sleep(6)
+                return json.loads(raw_text)
+            except Exception as e:
+                err = str(e)
+                print(f"    [AI ERRORE {mod}] {err}")
+                if "503" in err or "UNAVAILABLE" in err:
+                    time.sleep(10)
+                    continue
+                elif "429" in err or "quota" in err.lower():
+                    time.sleep(20)
+                    break
+                else:
+                    break
 
-    return {"pertinente": False}
+    return {"pertinente": False, "errore_api": True}
 
 
 # -------------------------------------------------------------
@@ -1652,6 +1659,8 @@ def avvia_agente():
 
             conteggio_inviati_sessione += 1
             registra_elemento(id_elemento, tipologia='notizia_o_bando')
+        elif valutazione.get("errore_api"):
+            print("  -> [AI SKIP] Errore temporaneo API (503/429): articolo NON salvato in storico.db, verrà riprovato.")
         else:
             print("  -> Scartato dall'AI (non strettamente in target).")
             registra_elemento(id_elemento, tipologia='non_pertinente')
