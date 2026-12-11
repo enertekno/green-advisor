@@ -195,6 +195,50 @@ def rimuovi_link_esterni(testo):
 
 
 # -------------------------------------------------------------
+# VALIDAZIONE RIGOROSA CONTENUTO SCHEDE TELEGRAM (ANTI N/A)
+# -------------------------------------------------------------
+VALORI_VUOTI_O_INVALIDI = {
+    "", "n/a", "na", "none", "null", "non applicabile", "non disponibile",
+    "non previsto", "nessuno", "nessuna", "-", "—", "nd", "n.d."
+}
+
+
+def valore_significativo(val):
+    if val is None:
+        return False
+    testo = str(val).strip()
+    if len(testo) < 8:
+        return False
+    testo_low = testo.lower().rstrip(".")
+    if testo_low in VALORI_VUOTI_O_INVALIDI:
+        return False
+    if testo_low.startswith("non applicabile") or testo_low.startswith("n/a"):
+        return False
+    return True
+
+
+def scheda_valida(scheda_dict, campi_obbligatori):
+    if not isinstance(scheda_dict, dict):
+        return False
+    validi = sum(1 for k in campi_obbligatori if valore_significativo(scheda_dict.get(k)))
+    return validi >= 2
+
+
+def formatta_hashtag(lista_tag, fallback="#EnerTekno #EfficienzaEnergetica"):
+    if not lista_tag or not isinstance(lista_tag, list):
+        return fallback
+    puliti = []
+    for t in lista_tag[:4]:
+        tag = str(t).strip()
+        if not tag:
+            continue
+        if not tag.startswith("#"):
+            tag = "#" + re.sub(r'\s+', '', tag)
+        puliti.append(tag)
+    return " ".join(puliti) if puliti else fallback
+
+
+# -------------------------------------------------------------
 # DATABASE E GESTIONE SCHEMA AUTOMATICA
 # -------------------------------------------------------------
 def normalizza_url(url):
@@ -772,7 +816,7 @@ def analizza_pagina(url):
 
 
 # -------------------------------------------------------------
-# VALUTAZIONE AI RIGOROSA + VERTICALIZZAZIONE CLIENTI & PROFESSIONISTI
+# VALUTAZIONE AI RIGOROSA + SCHEDE TELEGRAM WHITE-LABEL SENZA N/A
 # -------------------------------------------------------------
 def valuta_documento_con_ai(titolo, fonte, testo, allegati):
     pdf_bytes, nome_pdf = scarica_primo_pdf(allegati)
@@ -781,11 +825,11 @@ def valuta_documento_con_ai(titolo, fonte, testo, allegati):
 
     prompt = f"""
     Sei il Direttore Tecnico e Commerciale di Enertekno (consulenza energetica, fotovoltaico, agrivoltaico, FER X, BESS, pompe di calore, Conto Termico, Transizione 5.0, diagnosi energetiche e pratiche imprese energivore/gasivore).
-    Il tuo obiettivo su LinkedIn e Facebook è duplice:
-1. Attirare e convertire POTENZIALI CLIENTI (imprenditori, titolari, direttori di stabilimento, amministratori di condominio) parlando dei loro impianti e del ritorno economico.
-2. Stimolare il confronto tecnico con PROFESSIONISTI (Energy Manager, ingegneri, progettisti, installatori) così che i potenziali clienti vedano interazioni autorevoli sotto i post.
+    Il tuo obiettivo su Telegram, LinkedIn e Facebook è:
+1. Fornire schede tecniche e commerciali proprietarie, autorevoli e immediatamente azionabili (senza mai citare testate giornalistiche o blog come fonte).
+2. Attirare potenziali clienti (imprenditori, direttori di stabilimento, amministratori di condominio) e stimolare il confronto tecnico con Energy Manager, progettisti e installatori.
 
-    Fonte: {fonte}
+    Fonte interna (solo per tua analisi, NON citarla nei testi): {fonte}
     Titolo: {titolo}
     Allegati: {json.dumps(allegati)}
     Testo:
@@ -810,70 +854,69 @@ def valuta_documento_con_ai(titolo, fonte, testo, allegati):
   - Infrastrutture pubbliche (strade, ponti, ferrovie, porti, aeroporti, dighe, acquedotti, trasporto pubblico, lavori stradali).
   - Notizie politiche generiche, cronaca, geopolitica o temi ambientali privi di risvolti impiantistici, normativi o agevolativi.
 
-    REGOLE DI VERTICALIZZAZIONE E STILE:
-- VERTICALIZZAZIONE OBBLIGATORIA SU UN SINGOLO SETTORE:
-  - Se la notizia riguarda già un settore preciso (es. arriva da FoodWeb -> Agroalimentare; Plastix -> Plastica/Gomma; Logisticamente -> Logistica/Freddo; TTG -> Hotel), verticalizza l'intero post su quel comparto.
-  - Se la notizia è trasversale (es. decreto Conto Termico, FER X, BESS, DL Bollette, interpello fiscale, CER), NON fare elenchi generici di 4-5 settori diversi: cala l'applicazione pratica esclusivamente su questo settore verticale: "{settore_suggerito_oggi}", citando i macchinari e le criticità energetiche tipiche di quelle aziende (es. forni/essiccatoi nei pastifici, celle frigorifere nella logistica, presse/estrusori nella plastica, centrali termiche negli hotel/condomini).
-- Linguaggio chiaro, zero burocratese. Estrai già i numeri chiave, aliquote, requisiti e scadenze così l'utente trova tutto nel post senza dover cliccare fuori.
-- Se è una bozza di Legge di Bilancio / DDL non ancora approvato in via definitiva, imposta categoria = "ANTICIPAZIONE_MANOVRA".
-- SPECIFICO PER IL CANALE "INSTALLATORI":
-      Focus massimo su procedure, vincoli tecnici e adempimenti pratici (es. Portaltermico GSE, 60 giorni fine lavori, catalogo apparecchi, obbligo abbinamento FV+BESS a pompa di calore nel Conto Termico 3.0, registri/aste FER X, diagnosi/APE, pratiche ENEA) formulati per spingere l'installatore a chiedere consulenza tecnica a Enertekno per gestire la pratica del suo cliente.
-- SPECIFICO PER "LINKEDIN_POST" (solo a nome EnerTekno):
-      Post B2B autorevole e verticalizzato sul singolo settore scelto (max 1.150 caratteri):
-- Righe 1-2: Gancio forte sull'impatto economico o operativo per l'imprenditore di quel settore.
-- Corpo: 3 punti elenco pratici con numeri, vantaggi impiantistici e un accenno tecnico preciso (es. profili di carico, cumulabilità, requisiti GSE/ENEA) che attiri anche l'attenzione di Energy Manager e progettisti.
-- DIVIETO ASSOLUTO DI LINK: NON inserire alcun URL, sito web, dominio o riferimento a "link nei commenti".
-- CALL TO ACTION A DOPPIO LIVELLO: Chiudi con una domanda aperta e stimolante rivolta sia a chi gestisce l'azienda sia ai colleghi tecnici/energy manager del settore (es. *"Chi gestisce uno stabilimento in questo settore – o segue queste pratiche lato tecnico – come sta affrontando questo passaggio? Confrontiamoci nei commenti 👇"*), seguita da 4 hashtag pertinenti (#EnerTekno #EfficienzaEnergetica #TransizioneEnergetica + 1 hashtag del settore verticale).
-- SPECIFICO PER "FACEBOOK_POST" (solo per Pagina aziendale EnerTekno):
-      Post divulgativo ma ad alto valore tecnico verticalizzato sul singolo settore scelto (max 950 caratteri) con punti elenco sui vantaggi concreti per l'imprenditore o amministratore.
-      DIVIETO ASSOLUTO DI LINK: NON inserire alcun URL o sito web.
-      CALL TO ACTION OBBLIGATORIA: Chiudi con una domanda diretta ai titolari o amministratori + invito a commentare o scrivere su WhatsApp al {WHATSAPP_DISPLAY} per una valutazione tecnica con EnerTekno.
-- SPECIFICO PER "IMAGE_PROMPT":
-      Descrizione visiva in inglese (max 25 parole) coerente con il singolo settore verticale scelto (es. pasta factory rooftop solar, plastic injection molding plant energy efficiency, refrigerated logistics warehouse solar panels, hotel boiler room heat pump).
+    REGOLE FONDAMENTALI PER LE SCHEDE TELEGRAM (ANTI-N/A E WHITE-LABEL):
+1. DIVIETO ASSOLUTO DI "N/A" O CAMPI VUOTI:
+  - Non scrivere MAI "N/A", "Non applicabile", "Non disponibile" o simili.
+  - Se un canale non è destinatario pertinente dell'articolo (ad esempio: articolo solo per residenziale/condomini -> NON riguarda le PMI), **OMETTI COMPLETAMENTE** la chiave `"PMI"` dall'oggetto `"schede"`.
+  - Smistamento canali:
+    * Solo PRIVATI / CONDOMINI / RESIDENZIALE: includi SOLO `"INSTALLATORI"` e `"PROFESSIONISTI"`.
+    * IMPRESE / INDUSTRIA / ENERGIVORE / FER X / DL BOLLETTE / CONTO TERMICO: includi `"PMI"`, `"INSTALLATORI"`, `"PROFESSIONISTI"`.
+    * Specificatamente per PUBBLICA AMMINISTRAZIONE (edifici pubblici): includi `"ENTI"`.
+2. DISTINZIONE TRA BANDO E NOTA TECNICA (`tipo_scheda`):
+  - Se l'articolo riguarda un **bando, incentivo, decreto attuativo, asta GSE o scadenza fiscale/normativa** con requisiti e termini: imposta `"tipo_scheda": "BANDO_INCENTIVO"`.
+  - Se l'articolo è un **approfondimento tecnico, norma CEI/UNI, indagine sui consumi o analisi di mercato/prezzi energia** senza sportello/scadenza: imposta `"tipo_scheda": "APPROFONDIMENTO_TECNICO"`. In questo caso valorizza comunque tutti i campi della scheda in chiave consulenziale (cosa emerge dai dati, impatto sugli impianti/bollette, azione tecnica consigliata da Enertekno), senza mai lasciare campi vuoti.
+3. STILE E HASHTAG:
+  - Tono diretto da Desk Tecnico EnerTekno. Estrai sempre numeri concreti, percentuali, soglie kW/MWh e tempistiche.
+  - Genera 3 hashtag pertinenti al tema reale (es. `["#EnerTekno", "#FERX", "#FotovoltaicoIndustriale"]` oppure `["#EnerTekno", "#PompeDiCalore", "#EfficienzaTermica"]`).
 
-    Smistamento target Telegram:
-- Se bando/incentivo solo per PRIVATI, CONDOMINI o FAMIGLIE (no imprese): compila SOLO "INSTALLATORI" e "PROFESSIONISTI".
-- Se per IMPRESE / PROCESSI PRODUTTIVI / ENERGIVORE / FER X / DL BOLLETTE / CONTO TERMICO: compila "PMI", "INSTALLATORI", "PROFESSIONISTI".
-- Se specificatamente per PA (escluso infrastrutture pubbliche): compila "ENTI".
+    REGOLE PER I POST SOCIAL (LINKEDIN & FACEBOOK):
+- VERTICALIZZAZIONE SU UN SINGOLO SETTORE:
+  - Se la notizia riguarda già un settore preciso (es. Agroalimentare, Plastica, Logistica, Hotel, Condomini), verticalizza su quel comparto.
+  - Se la notizia è trasversale (es. Conto Termico, FER X, BESS, DL Bollette, CER), cala l'applicazione pratica esclusivamente su: "{settore_suggerito_oggi}", citando macchinari e criticità energetiche reali di quel settore.
+- LINKEDIN_POST (max 1.150 caratteri): Gancio forte sull'impatto economico/operativo, 3 punti elenco con numeri e dettagli tecnici (profili di carico, cumulabilità, requisiti GSE/ENEA), ZERO link esterni, domanda aperta finale rivolta sia a imprenditori sia a Energy Manager/tecnici + 4 hashtag pertinenti.
+- FACEBOOK_POST (max 950 caratteri): Post divulgativo ad alto valore tecnico, punti elenco concreti, ZERO link esterni, domanda diretta + invito a commentare o scrivere su WhatsApp al {WHATSAPP_DISPLAY}.
+- IMAGE_PROMPT: Descrizione fotografica in inglese (max 25 parole) coerente con il settore scelto, senza testo o loghi.
 
-    Compila il JSON:
+    Compila il JSON restituendo in `"schede"` ESCLUSIVAMENTE i canali realmente pertinenti:
     {{
       "pertinente": true,
+      "tipo_scheda": "BANDO_INCENTIVO" oppure "APPROFONDIMENTO_TECNICO",
       "categoria": "ANTICIPAZIONE_MANOVRA" oppure "INCENTIVO_IMPRESE" oppure "INCENTIVO_PRIVATI_FAMIGLIE" oppure "PROCEDURA_CONTO_TERMICO_NORMATIVA",
-      "settori_coinvolti": "Il settore verticale specifico su cui è stato verticalizzato il post",
-      "settore_badge": "Etichetta breve max 28 caratteri per la grafica (es. AGROALIMENTARE & PASTIFICI)",
-      "titolo_efficace": "TITOLO BREVE IN MAIUSCOLO CON SETTORE, TEMA E VANTAGGIO",
-      "image_prompt": "Descrizione fotografica in inglese coerente con il settore",
-      "linkedin_post": "Testo completo del post LinkedIn verticalizzato senza alcun link e con domanda finale per stimolare il confronto tra clienti e tecnici",
-      "facebook_post": "Testo completo del post Facebook verticalizzato senza alcun link e con CTA finale",
+      "settori_coinvolti": "Settore specifico",
+      "settore_badge": "Etichetta breve max 28 caratteri per la grafica",
+      "titolo_efficace": "TITOLO BREVE IN MAIUSCOLO CHIARO E OPERATIVO",
+      "hashtag_telegram": ["#EnerTekno", "#Tema1", "#Tema2"],
+      "image_prompt": "Descrizione fotografica in inglese",
+      "linkedin_post": "Testo completo post LinkedIn senza link",
+      "facebook_post": "Testo completo post Facebook senza link",
       "schede": {{
         "PMI": {{
-          "settori_target": "Settore e lavorazioni particolarmente coinvolte",
-          "sintesi_vantaggio": "Cosa prevede l'incentivo o la norma in modo chiaro",
-          "esempio_rientro": "Impatto economico stimato o risparmio sui costi energetici per quel settore",
-          "chi_accede_in_chiaro": "Chi può accedere (imprese, processi produttivi, energivore, ecc.)",
-          "come_funziona_sportello": "Modalità di accesso e scadenza",
-          "cosa_fare_ora": "Passo pratico da fare subito"
+          "settori_target": "Settore e lavorazioni coinvolte",
+          "sintesi_vantaggio": "Cosa prevede la misura o cosa emerge dall'analisi tecnica (con numeri)",
+          "esempio_rientro": "Impatto economico stimato, risparmio in bolletta o ROI impiantistico",
+          "chi_accede_in_chiaro": "Destinatari o tipologia di impianti/aziende interessate",
+          "come_funziona_sportello": "Iter operativo, regole GSE/ENEA o tempistiche di riferimento",
+          "cosa_fare_ora": "Azione pratica consigliata subito dal Desk Enertekno"
         }},
         "INSTALLATORI": {{
-          "opportunita_cantieri": "Settore target e tecnologie coinvolte (Pompe di calore, Fotovoltaico, BESS, recupero termico)",
-          "procedure_adempimenti_ct": "Dettaglio pratico su procedure, vincoli tecnici e adempimenti (es. Portaltermico GSE, tempistiche 60gg, asseverazioni, diagnosi/APE, requisiti tecnici) per non perdere l'agevolazione",
-          "leva_consulenza": "Perché conviene affidare la pratica a Enertekno prima di chiudere il preventivo col cliente",
-          "scadenza": "Termini operativi"
+          "opportunita_cantieri": "Tecnologie coinvolte (Pompe di calore, Fotovoltaico, BESS, recupero termico) e tipologia clienti",
+          "procedure_adempimenti_ct": "Dettaglio pratico su procedure, vincoli tecnici, norme CEI/UNI o adempimenti GSE/ENEA",
+          "leva_consulenza": "Come sfruttare questa leva commerciale e affidare la pratica al Desk Tecnico Enertekno",
+          "scadenza": "Tempistiche operative o finestra di intervento"
         }},
         "PROFESSIONISTI": {{
-          "quadro_normativo": "Riferimento normativo tecnico (Decreto, Regole GSE, Delibera ARERA, CSEA, Norma CEI/UNI)",
-          "perizie_asseverazioni": "Requisiti di diagnosi energetica, APE, asseverazioni e calcolo risparmi",
-          "cumulo_incentivi": "Regole di cumulabilità o incompatibilità",
-          "scadenza": "Scadenze"
+          "quadro_normativo": "Riferimenti normativi e tecnici (Decreti, Regole GSE, Delibere ARERA, CSEA, Norme CEI/UNI)",
+          "perizie_asseverazioni": "Requisiti di diagnosi energetica, APE, profili di carico o asseverazioni",
+          "cumulo_incentivi": "Regole di cumulabilità, compatibilità o vincoli progettuali",
+          "scadenza": "Scadenze o entrata in vigore"
         }},
         "ENTI": {{
-          "opportunita_pa": "Incentivo per efficienza energetica edifici pubblici",
-          "azione_rup": "Adempimenti per l'Ufficio Tecnico",
-          "scadenza": "Scadenza"
+          "opportunita_pa": "Misura o indicazione tecnica per edifici pubblici",
+          "azione_rup": "Adempimenti per l'Ufficio Tecnico e RUP",
+          "scadenza": "Scadenza o tempistiche"
         }}
       }},
-      "documenti_utili": [{{"nome": "Nome file", "url": "https://..."}}]
+      "documenti_utili": [{{"nome": "Nome file ufficiale", "url": "https://..."}}]
     }}
     """
 
@@ -907,169 +950,211 @@ def valuta_documento_con_ai(titolo, fonte, testo, allegati):
 
 
 # -------------------------------------------------------------
-# DISPATCH 5 CANALI TELEGRAM (QUI I LINK UFFICIALI RESTANO UTILI)
+# DISPATCH 5 CANALI TELEGRAM (WHITE-LABEL ENERTEKNO, ZERO FONTI TERZE, ZERO N/A)
 # -------------------------------------------------------------
-def inoltra_a_canali(dati, url_fonte, fonte_originale):
+def inoltra_a_canali(dati, url_fonte, fonte_originale=""):
     schede = dati.get("schede", {})
     categoria = dati.get("categoria", "INCENTIVO_IMPRESE")
+    tipo_scheda = dati.get("tipo_scheda", "BANDO_INCENTIVO")
     titolo_box = dati.get("titolo_efficace", "AGGIORNAMENTO EFFICIENZA ENERGETICA").upper()
     settori_coinvolti = dati.get("settori_coinvolti", "")
-    allegati = dati.get("documenti_utili", [])
+    tags_str = formatta_hashtag(dati.get("hashtag_telegram"), "#EnerTekno #EfficienzaEnergetica")
 
+    # Mantiene solo eventuali allegati PDF istituzionali (no link ad articoli/blog)
+    allegati_istituzionali = [
+        doc for doc in dati.get("documenti_utili", [])
+        if any(dom in doc.get("url", "").lower() for dom in ["gse.it", "enea.it", "mase.gov", "mimit.gov", "arera.it", "csea.it", "gazzettaufficiale.it", "regione."])
+    ]
     allegati_str = ""
-    if allegati:
-        allegati_str = "\n📄 *Documenti ufficiali:*\n" + "".join(
-            f"• [{doc.get('nome', 'Scarica file')}]({doc.get('url')})\n" for doc in allegati
+    if allegati_istituzionali:
+        allegati_str = "\n📄 *Documentazione ufficiale:*\n" + "".join(
+            f"• [{doc.get('nome', 'Scarica PDF')}]({doc.get('url')})\n" for doc in allegati_istituzionali
         )
 
     avviso_bozza = ""
     if categoria == "ANTICIPAZIONE_MANOVRA":
         avviso_bozza = (
-            "⚠️ *NOTA: PROPOSTA LEGGE DI BILANCIO (NON ANCORA DEFINITIVA)*\n"
-            "_Misura inserita nella manovra in discussione: attendere l'approvazione definitiva prima di avviare i lavori._\n\n"
+            "⚠️ *NOTA: MISURA IN FASE DI APPROVAZIONE*\n"
+            "_Attendere il testo definitivo prima di avviare investimenti o ordini._\n\n"
         )
+
+    is_nota_tecnica = (tipo_scheda == "APPROFONDIMENTO_TECNICO")
 
     # 1A. CANALE DIRETTO ENERTEKNO - PMI & PROCESSI PRODUTTIVI
     if "PMI" in schede and CANALI.get("PMI_ENERTEKNO"):
         s = schede["PMI"]
-        settori_txt = s.get("settori_target") or settori_coinvolti
-        riga_settori = f"🎯 *Settore focus:*\n{settori_txt}\n\n" if settori_txt else ""
-        msg_ek = (
-            f"⚡ *{titolo_box}*\n"
-            f"_{fonte_originale}_\n\n"
-            f"{avviso_bozza}"
-            f"{riga_settori}"
-            f"💰 *Cosa prevede:*\n"
-            f"{s.get('sintesi_vantaggio')}\n\n"
-            f"📈 *Impatto economico & ROI:*\n"
-            f"{s.get('esempio_rientro')}\n\n"
-            f"🏭 *Chi può accedere:*\n"
-            f"{s.get('chi_accede_in_chiaro')}\n\n"
-            f"⏱ *Modalità & Scadenza:*\n"
-            f"{s.get('come_funziona_sportello')}\n\n"
-            f"🚀 *Cosa fare subito:*\n"
-            f"{s.get('cosa_fare_ora')}\n"
-            f"{allegati_str}\n"
-            f"#Enertekno #EfficienzaEnergetica #Fotovoltaico #BESS"
-        )
-        testo_wa_ek = quote(f"Salve Enertekno, vorrei una verifica per: {titolo_box}")
-        tastiera_ek = {
-            "inline_keyboard": [
-                [{"text": "💬 Richiedi Studio di Fattibilità", "url": f"https://wa.me/{WHATSAPP_NUMERO}?text={testo_wa_ek}"}],
-                [{"text": "🌐 Fonte Ufficiale", "url": url_fonte}]
+        if scheda_valida(s, ["sintesi_vantaggio", "esempio_rientro", "cosa_fare_ora"]):
+            settori_txt = s.get("settori_target") or settori_coinvolti
+            riga_settori = f"🎯 *Ambito / Settore:* {settori_txt}\n\n" if valore_significativo(settori_txt) else ""
+
+            if is_nota_tecnica:
+                lbl_1 = "📌 *Cosa emerge / Dati chiave:*"
+                lbl_2 = "📈 *Impatto su impianti e costi:*"
+                lbl_3 = "🏭 *A chi si applica:*"
+                lbl_4 = "⚙️ *Quadro operativo:*"
+                lbl_5 = "💡 *Il consiglio EnerTekno:*"
+            else:
+                lbl_1 = "💰 *Cosa prevede la misura:*"
+                lbl_2 = "📈 *Impatto economico & ROI:*"
+                lbl_3 = "🏭 *Chi può accedere:*"
+                lbl_4 = "⏱ *Modalità & Scadenza:*"
+                lbl_5 = "🚀 *Cosa fare subito:*"
+
+            blocchi = [
+                f"⚡ *{titolo_box}*\n",
+                avviso_bozza,
+                riga_settori
             ]
-        }
-        invia_telegram(CANALI["PMI_ENERTEKNO"], msg_ek, reply_markup=tastiera_ek)
-        salva_scheda_archivio(url_fonte + "_PMI", titolo_box, "PMI", msg_ek)
+            for etichetta, chiave in [
+                (lbl_1, "sintesi_vantaggio"),
+                (lbl_2, "esempio_rientro"),
+                (lbl_3, "chi_accede_in_chiaro"),
+                (lbl_4, "come_funziona_sportello"),
+                (lbl_5, "cosa_fare_ora")
+            ]:
+                if valore_significativo(s.get(chiave)):
+                    blocchi.append(f"{etichetta}\n{s.get(chiave).strip()}\n\n")
+
+            blocchi.append(f"{allegati_str}{tags_str}")
+            msg_ek = "".join(blocchi).strip()
+
+            testo_wa_ek = quote(f"Salve Enertekno, vorrei una verifica tecnica per: {titolo_box}")
+            tastiera_ek = {
+                "inline_keyboard": [
+                    [{"text": "💬 Richiedi Valutazione EnerTekno", "url": f"https://wa.me/{WHATSAPP_NUMERO}?text={testo_wa_ek}"}]
+                ]
+            }
+            invia_telegram(CANALI["PMI_ENERTEKNO"], msg_ek, reply_markup=tastiera_ek)
+            salva_scheda_archivio(url_fonte + "_PMI", titolo_box, "PMI", msg_ek)
+        else:
+            print("    [Telegram SKIP PMI] Scheda scartata perché incompleta o non applicabile alle aziende.")
 
     # 1B. CANALE OBIETTIVO AMBIENTE
     if "PMI" in schede and CANALI.get("OBIETTIVO_AMBIENTE"):
         s = schede["PMI"]
-        msg_oa = (
-            f"🏢 *OBIETTIVO AMBIENTE | SPORTELLO ENERGIA*\n\n"
-            f"⚡ *{titolo_box}*\n"
-            f"_{fonte_originale}_\n\n"
-            f"{avviso_bozza}"
-            f"💶 *Agevolazione / Novità:*\n"
-            f"{s.get('sintesi_vantaggio')}\n\n"
-            f"🏭 *Destinatari:*\n"
-            f"{s.get('chi_accede_in_chiaro')}\n\n"
-            f"📈 *Valutazione economica:*\n"
-            f"{s.get('esempio_rientro')}\n\n"
-            f"⏱ *Tempistiche:*\n"
-            f"{s.get('come_funziona_sportello')}\n\n"
-            f"⚖️ *Indicazione operativa:*\n"
-            f"{s.get('cosa_fare_ora')}\n"
-            f"{allegati_str}\n"
-            f"#ObiettivoAmbiente #TransizioneEnergetica #Efficienza"
-        )
-        testo_wa_oa = quote(f"Salve Obiettivo Ambiente, vorrei supporto tecnico per: {titolo_box}")
-        tastiera_oa = {
-            "inline_keyboard": [
-                [{"text": "💬 Chiedi al Desk Energia", "url": f"https://wa.me/{WHATSAPP_NUMERO}?text={testo_wa_oa}"}],
-                [{"text": "🌐 Fonte Ufficiale", "url": url_fonte}]
+        if scheda_valida(s, ["sintesi_vantaggio", "esempio_rientro", "cosa_fare_ora"]):
+            blocchi_oa = [
+                f"🏢 *OBIETTIVO AMBIENTE | SPORTELLO ENERGIA*\n\n",
+                f"⚡ *{titolo_box}*\n\n",
+                avviso_bozza
             ]
-        }
-        invia_telegram(CANALI["OBIETTIVO_AMBIENTE"], msg_oa, reply_markup=tastiera_oa)
+            campi_oa = [
+                ("📌 *Sintesi operativa:*" if is_nota_tecnica else "💶 *Agevolazione / Novità:*", "sintesi_vantaggio"),
+                ("🏭 *Destinatari:*", "chi_accede_in_chiaro"),
+                ("📈 *Valutazione economica:*", "esempio_rientro"),
+                ("⏱ *Tempistiche / Iter:*", "come_funziona_sportello"),
+                ("⚖️ *Indicazione operativa:*", "cosa_fare_ora")
+            ]
+            for etichetta, chiave in campi_oa:
+                if valore_significativo(s.get(chiave)):
+                    blocchi_oa.append(f"{etichetta}\n{s.get(chiave).strip()}\n\n")
+
+            blocchi_oa.append(f"{allegati_str}#ObiettivoAmbiente {tags_str}")
+            msg_oa = "".join(blocchi_oa).strip()
+
+            testo_wa_oa = quote(f"Salve Obiettivo Ambiente, vorrei supporto tecnico per: {titolo_box}")
+            tastiera_oa = {
+                "inline_keyboard": [
+                    [{"text": "💬 Chiedi al Desk Energia", "url": f"https://wa.me/{WHATSAPP_NUMERO}?text={testo_wa_oa}"}]
+                ]
+            }
+            invia_telegram(CANALI["OBIETTIVO_AMBIENTE"], msg_oa, reply_markup=tastiera_oa)
 
     # 2. CANALE INSTALLATORI
     if "INSTALLATORI" in schede and CANALI.get("INSTALLATORI"):
         s = schede["INSTALLATORI"]
-        msg_inst = (
-            f"🔧 *FOCUS INSTALLATORI | PROCEDURE & AGEVOLAZIONI*\n\n"
-            f"📌 *{titolo_box}*\n"
-            f"_{fonte_originale}_\n\n"
-            f"{avviso_bozza}"
-            f"⚙️ *Settori & Impianti:*\n"
-            f"{s.get('opportunita_cantieri')}\n\n"
-            f"📋 *Procedure e Adempimenti (Conto Termico / GSE / ENEA):*\n"
-            f"{s.get('procedure_adempimenti_ct')}\n\n"
-            f"💼 *Supporto Pratiche & Consulenza Enertekno:*\n"
-            f"{s.get('leva_consulenza')}\n\n"
-            f"⏳ *Scadenze:* {s.get('scadenza')}\n"
-            f"{allegati_str}\n"
-            f"#ContoTermico #Installatori #PompeDiCalore #Fotovoltaico #BESS"
-        )
-        testo_wa_inst = quote(f"Salve Enertekno, vorrei una consulenza sulle pratiche/adempimenti per: {titolo_box}")
-        tastiera_inst = {
-            "inline_keyboard": [
-                [{"text": "💬 Richiedi Consulenza Pratica GSE/ENEA", "url": f"https://wa.me/{WHATSAPP_NUMERO}?text={testo_wa_inst}"}],
-                [{"text": "🌐 Regole & Fonte Ufficiale", "url": url_fonte}]
+        if scheda_valida(s, ["opportunita_cantieri", "procedure_adempimenti_ct", "leva_consulenza"]):
+            blocchi_inst = [
+                f"🔧 *DESK INSTALLATORI | PROCEDURE & CANTIERI*\n\n",
+                f"📌 *{titolo_box}*\n\n",
+                avviso_bozza
             ]
-        }
-        invia_telegram(CANALI["INSTALLATORI"], msg_inst, reply_markup=tastiera_inst)
-        salva_scheda_archivio(url_fonte + "_INST", titolo_box, "INSTALLATORI", msg_inst)
+            campi_inst = [
+                ("⚙️ *Impianti & Target:*", "opportunita_cantieri"),
+                ("📋 *Procedure, Norme e Vincoli Tecnici:*", "procedure_adempimenti_ct"),
+                ("💼 *Supporto Pratiche EnerTekno:*", "leva_consulenza"),
+                ("⏳ *Tempistiche:*", "scadenza")
+            ]
+            for etichetta, chiave in campi_inst:
+                if valore_significativo(s.get(chiave)):
+                    blocchi_inst.append(f"{etichetta}\n{s.get(chiave).strip()}\n\n")
+
+            blocchi_inst.append(f"{allegati_str}{tags_str}")
+            msg_inst = "".join(blocchi_inst).strip()
+
+            testo_wa_inst = quote(f"Salve Enertekno, vorrei supporto tecnico/pratiche per: {titolo_box}")
+            tastiera_inst = {
+                "inline_keyboard": [
+                    [{"text": "💬 Consulenza Pratica GSE / ENEA", "url": f"https://wa.me/{WHATSAPP_NUMERO}?text={testo_wa_inst}"}]
+                ]
+            }
+            invia_telegram(CANALI["INSTALLATORI"], msg_inst, reply_markup=tastiera_inst)
+            salva_scheda_archivio(url_fonte + "_INST", titolo_box, "INSTALLATORI", msg_inst)
+        else:
+            print("    [Telegram SKIP INSTALLATORI] Scheda scartata perché incompleta.")
 
     # 3. CANALE PROFESSIONISTI
     if "PROFESSIONISTI" in schede and CANALI.get("PROFESSIONISTI"):
         s = schede["PROFESSIONISTI"]
-        msg_prof = (
-            f"📐 *NORMATIVA TECNICA & ASSEVERAZIONI*\n\n"
-            f"📌 *{titolo_box}*\n"
-            f"_{fonte_originale}_\n\n"
-            f"{avviso_bozza}"
-            f"⚖️ *Riferimento tecnico/normativo:*\n"
-            f"{s.get('quadro_normativo')}\n\n"
-            f"📑 *Diagnosi, APE & Asseverazioni:*\n"
-            f"{s.get('perizie_asseverazioni')}\n\n"
-            f"🔄 *Cumulabilità:* {s.get('cumulo_incentivi')}\n"
-            f"⏳ *Scadenze:* {s.get('scadenza')}\n"
-            f"{allegati_str}\n"
-            f"#NormativaTecnica #DiagnosiEnergetica #Asseverazioni"
-        )
-        testo_wa_prof = quote(f"Salve Enertekno, vorrei confrontarmi sugli adempimenti tecnici per: {titolo_box}")
-        tastiera_prof = {
-            "inline_keyboard": [
-                [{"text": "💬 Collabora con il Desk Tecnico", "url": f"https://wa.me/{WHATSAPP_NUMERO}?text={testo_wa_prof}"}],
-                [{"text": "🌐 Testo Ufficiale", "url": url_fonte}]
+        if scheda_valida(s, ["quadro_normativo", "perizie_asseverazioni"]):
+            blocchi_prof = [
+                f"📐 *DESK TECNICO | NORMATIVA & PROGETTAZIONE*\n\n",
+                f"📌 *{titolo_box}*\n\n",
+                avviso_bozza
             ]
-        }
-        invia_telegram(CANALI["PROFESSIONISTI"], msg_prof, reply_markup=tastiera_prof)
+            campi_prof = [
+                ("⚖️ *Quadro Tecnico / Normativo:*", "quadro_normativo"),
+                ("📑 *Diagnosi, APE & Asseverazioni:*", "perizie_asseverazioni"),
+                ("🔄 *Vincoli e Cumulabilità:*", "cumulo_incentivi"),
+                ("⏳ *Tempistiche:*", "scadenza")
+            ]
+            for etichetta, chiave in campi_prof:
+                if valore_significativo(s.get(chiave)):
+                    blocchi_prof.append(f"{etichetta}\n{s.get(chiave).strip()}\n\n")
+
+            blocchi_prof.append(f"{allegati_str}{tags_str}")
+            msg_prof = "".join(blocchi_prof).strip()
+
+            testo_wa_prof = quote(f"Salve Enertekno, vorrei confrontarmi sugli aspetti tecnici di: {titolo_box}")
+            tastiera_prof = {
+                "inline_keyboard": [
+                    [{"text": "💬 Confronto con il Desk Tecnico", "url": f"https://wa.me/{WHATSAPP_NUMERO}?text={testo_wa_prof}"}]
+                ]
+            }
+            invia_telegram(CANALI["PROFESSIONISTI"], msg_prof, reply_markup=tastiera_prof)
+        else:
+            print("    [Telegram SKIP PROFESSIONISTI] Scheda scartata perché incompleta.")
 
     # 4. CANALE ENTI
     if "ENTI" in schede and CANALI.get("ENTI"):
         s = schede["ENTI"]
-        msg_enti = (
-            f"🏛 *EFFICIENZA ENERGETICA EDIFICI PA*\n\n"
-            f"📌 *{titolo_box}*\n"
-            f"_{fonte_originale}_\n\n"
-            f"{avviso_bozza}"
-            f"💶 *Misura:*\n"
-            f"{s.get('opportunita_pa')}\n\n"
-            f"⏱ *Indicazioni RUP:*\n"
-            f"{s.get('azione_rup')}\n\n"
-            f"⏳ *Scadenza:* {s.get('scadenza')}\n"
-            f"{allegati_str}\n"
-            f"#EfficienzaPA #ContoTermicoPA"
-        )
-        testo_wa_enti = quote(f"Salve Enertekno, chiediamo supporto RUP per: {titolo_box}")
-        tastiera_enti = {
-            "inline_keyboard": [
-                [{"text": "💬 Assistenza RUP WhatsApp", "url": f"https://wa.me/{WHATSAPP_NUMERO}?text={testo_wa_enti}"}],
-                [{"text": "🌐 Fonte Istituzionale", "url": url_fonte}]
+        if scheda_valida(s, ["opportunita_pa", "azione_rup"]):
+            blocchi_enti = [
+                f"🏛 *DESK PA | EFFICIENZA EDIFICI PUBBLICI*\n\n",
+                f"📌 *{titolo_box}*\n\n",
+                avviso_bozza
             ]
-        }
-        invia_telegram(CANALI["ENTI"], msg_enti, reply_markup=tastiera_enti)
+            campi_enti = [
+                ("💶 *Misura / Indicazione:*", "opportunita_pa"),
+                ("⏱ *Indicazioni per Ufficio Tecnico / RUP:*", "azione_rup"),
+                ("⏳ *Scadenza:*", "scadenza")
+            ]
+            for etichetta, chiave in campi_enti:
+                if valore_significativo(s.get(chiave)):
+                    blocchi_enti.append(f"{etichetta}\n{s.get(chiave).strip()}\n\n")
+
+            blocchi_enti.append(f"{allegati_str}#EfficienzaPA {tags_str}")
+            msg_enti = "".join(blocchi_enti).strip()
+
+            testo_wa_enti = quote(f"Salve Enertekno, chiediamo supporto RUP per: {titolo_box}")
+            tastiera_enti = {
+                "inline_keyboard": [
+                    [{"text": "💬 Assistenza RUP WhatsApp", "url": f"https://wa.me/{WHATSAPP_NUMERO}?text={testo_wa_enti}"}]
+                ]
+            }
+            invia_telegram(CANALI["ENTI"], msg_enti, reply_markup=tastiera_enti)
+        else:
+            print("    [Telegram SKIP ENTI] Scheda scartata perché incompleta.")
 
 
 # -------------------------------------------------------------
@@ -1288,8 +1373,10 @@ def verifica_e_pubblica_alert_energivore():
 
             dati_alert = {
                 "pertinente": True,
+                "tipo_scheda": "BANDO_INCENTIVO",
                 "categoria": "PROCEDURA_CONTO_TERMICO_NORMATIVA",
                 "settori_coinvolti": scad["settori"],
+                "hashtag_telegram": ["#EnerTekno", "#ImpreseEnergivore", "#DiagnosiEnergetica"],
                 "titolo_efficace": f"PREAVVISO -3 MESI ({data_scad_str}) | {scad['titolo']}",
                 "schede": {
                     "PMI": {
@@ -1310,7 +1397,7 @@ def verifica_e_pubblica_alert_energivore():
                 "documenti_utili": []
             }
 
-            inoltra_a_canali(dati_alert, scad["link_ufficiale"], f"Scadenzario Energivore EnerTekno ({data_scad_str})")
+            inoltra_a_canali(dati_alert, scad["link_ufficiale"])
 
             post_linkedin = (
                 f"⏳ PREAVVISO A 3 MESI ({data_scad_str}): {scad['titolo']}\n\n"
@@ -1418,9 +1505,9 @@ def avvia_agente():
         if valutazione.get("pertinente") and valutazione.get("schede"):
             destinatari = list(valutazione["schede"].keys())
             settori_rilevati = valutazione.get("settori_coinvolti", "Industria & Terziario")
-            print(f"  -> Settori target: {settori_rilevati}")
-            print(f"  -> Pubblicazione Telegram su: {destinatari}")
-            inoltra_a_canali(valutazione, voce["link"], voce["fonte"])
+            print(f"  -> Tipo scheda: {valutazione.get('tipo_scheda')} | Settori: {settori_rilevati}")
+            print(f"  -> Destinatari candidati: {destinatari}")
+            inoltra_a_canali(valutazione, voce["link"])
 
             if puo_pubblicare_su_linkedin() or puo_pubblicare_su_facebook():
                 print("  -> Generazione immagine verticale per i social...")
