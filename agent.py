@@ -416,46 +416,49 @@ def scrivi_stato_bot(chiave, valore):
 
 
 # -------------------------------------------------------------
-# GENERAZIONE IMMAGINE PER I POST SOCIAL E WORDPRESS
+# GENERAZIONE CARD GRAFICA CON COLORI ISTITUZIONALI ENERTEKNO
 # -------------------------------------------------------------
-def genera_card_grafica_fallback(titolo_box, etichetta_settore="ENERTEKNO • NEWS"):
+def genera_card_grafica_fallback(titolo_box, etichetta_settore="EFFICIENZA & TRANSIZIONE"):
     w, h = 1200, 675
-    img = Image.new("RGB", (w, h), color=(13, 35, 58))
+    # Sfondo blu petrolio istituzionale EnerTekno (#062834 -> #0B3B4B)
+    img = Image.new("RGB", (w, h), color=(6, 40, 52))
     draw = ImageDraw.Draw(img)
 
     for y in range(h):
-        r = int(12 + (y / h) * 8)
-        g = int(34 + (y / h) * 48)
-        b = int(58 + (y / h) * 26)
+        r = int(6 + (y / h) * 6)
+        g = int(38 + (y / h) * 24)
+        b = int(50 + (y / h) * 28)
         draw.line([(0, y), (w, y)], fill=(r, g, b))
 
-    draw.rectangle([0, 0, 22, h], fill=(38, 194, 129))
+    # Barra laterale verde acqua EnerTekno (#10E3B2)
+    draw.rectangle([0, 0, 24, h], fill=(16, 227, 178))
+
     badge_text = f"ENERTEKNO • {etichetta_settore.upper()}"[:48]
-    badge_w = min(1100, max(360, len(badge_text) * 17 + 45))
-    draw.rectangle([70, 65, 70 + badge_w, 118], fill=(38, 194, 129))
+    badge_w = min(1100, max(380, len(badge_text) * 17 + 45))
+    draw.rectangle([70, 62, 70 + badge_w, 116], fill=(16, 227, 178))
 
     try:
-        font_badge = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 23)
-        font_title = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 46)
-        font_sub = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", 26)
+        font_badge = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 22)
+        font_title = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 45)
+        font_sub = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", 24)
     except Exception:
         font_badge = ImageFont.load_default()
         font_title = ImageFont.load_default()
         font_sub = ImageFont.load_default()
 
-    draw.text((88, 78), badge_text, fill=(10, 30, 45), font=font_badge)
+    draw.text((88, 76), badge_text, fill=(6, 40, 52), font=font_badge)
 
     righe = textwrap.wrap(titolo_box.upper(), width=35)[:5]
-    y_text = 165
+    y_text = 160
     for riga in righe:
         draw.text((70, y_text), riga, fill=(255, 255, 255), font=font_title)
-        y_text += 64
+        y_text += 62
 
-    draw.line([(70, 540), (1130, 540)], fill=(60, 110, 130), width=2)
+    draw.line([(70, 525), (1130, 525)], fill=(16, 227, 178), width=2)
     draw.text(
-        (70, 568),
-        f"Efficienza Energetica • Fotovoltaico • BESS • Diagnosi   |   WhatsApp {WHATSAPP_DISPLAY}",
-        fill=(185, 235, 210),
+        (70, 555),
+        f"{NOME_EGE} • EGE Certificato UNI CEI 11339  |  WhatsApp {WHATSAPP_DISPLAY}",
+        fill=(16, 227, 178),
         font=font_sub
     )
 
@@ -1292,16 +1295,44 @@ Contatto diretto Desk Tecnico EnerTekno ({NOME_EGE}): **WhatsApp {WHATSAPP_DISPL
 
 
 # -------------------------------------------------------------
-# PUBBLICAZIONE BOZZA ARTICOLO SU WORDPRESS (CON SCHEMA FAQ PER AI)
+# PUBBLICAZIONE BOZZA WORDPRESS CON BRAND ENERTEKNO & RANK MATH SEO
 # -------------------------------------------------------------
+def ottieni_o_crea_categoria_wp(nome_categoria, auth):
+    """Recupera l'ID della categoria WordPress o la crea se non esiste (evita Uncategorized)."""
+    try:
+        r = requests.get(
+            f"{WP_URL}/wp-json/wp/v2/categories",
+            auth=auth,
+            params={"search": nome_categoria},
+            timeout=15
+        )
+        if r.status_code == 200:
+            for cat in r.json():
+                if cat.get("name", "").lower() == nome_categoria.lower():
+                    return cat.get("id")
+        r_new = requests.post(
+            f"{WP_URL}/wp-json/wp/v2/categories",
+            auth=auth,
+            json={"name": nome_categoria},
+            timeout=15
+        )
+        if r_new.status_code in (200, 201):
+            return r_new.json().get("id")
+    except Exception:
+        pass
+    return None
+
+
 def pubblica_bozza_wordpress(dati, img_bytes=None, mime_type="image/png", stato_articolo="draft"):
-    """Crea un articolo su WordPress (in bozza 'draft' o 'publish') con immagine e Schema.org FAQPage."""
+    """Crea un articolo su WordPress con palette istituzionale EnerTekno (#062834 / #10E3B2), Categoria, Rank Math SEO e Schema FAQ."""
     if not WP_URL or not WP_USER or not WP_APP_PASSWORD:
         return None
 
     auth = (WP_USER, WP_APP_PASSWORD)
-    titolo = dati.get("titolo_efficace", "Approfondimento Efficienza Energetica").strip()
+    titolo_raw = dati.get("titolo_efficace", "Approfondimento Efficienza Energetica").strip()
+    titolo = titolo_raw.capitalize() if titolo_raw.isupper() else titolo_raw
     settori = dati.get("settori_coinvolti", "Industria, Terziario e Installatori").strip()
+    categoria_ai = dati.get("categoria", "")
     schede = dati.get("schede", {})
 
     s_pmi = schede.get("PMI", {})
@@ -1318,6 +1349,16 @@ def pubblica_bozza_wordpress(dati, img_bytes=None, mime_type="image/png", stato_
     if not valore_significativo(sintesi):
         return None
 
+    # 1. Categoria WordPress
+    if "CONTO_TERMICO" in categoria_ai:
+        nome_cat_wp = "Normativa e Conto Termico"
+    elif "IMPRESE" in categoria_ai:
+        nome_cat_wp = "Incentivi e Diagnosi Energetica"
+    else:
+        nome_cat_wp = "Efficienza Energetica e News"
+    cat_id = ottieni_o_crea_categoria_wp(nome_cat_wp, auth)
+
+    # 2. Immagine in evidenza con ALT text SEO
     featured_media_id = None
     if img_bytes:
         try:
@@ -1336,8 +1377,20 @@ def pubblica_bozza_wordpress(dati, img_bytes=None, mime_type="image/png", stato_
             )
             if r_media.status_code in (200, 201):
                 featured_media_id = r_media.json().get("id")
+                if featured_media_id:
+                    requests.post(
+                        f"{WP_URL}/wp-json/wp/v2/media/{featured_media_id}",
+                        auth=auth,
+                        json={"alt_text": f"{titolo} - EnerTekno Consulenza Energetica"},
+                        timeout=15
+                    )
         except Exception as e:
             print(f"    [WordPress Media WARN] {e}")
+
+    # 3. Dati SEO Rank Math
+    focus_keyword = re.sub(r'[:|–-].*$', '', titolo).strip()[:60]
+    meta_description = f"{focus_keyword}: {sintesi}"[:155].rsplit(" ", 1)[0] + "."
+    riassunto_wp = sintesi[:220].rsplit(" ", 1)[0] + "..."
 
     risposta_faq_1 = requisiti if valore_significativo(requisiti) else f"Imprese, installatori e operatori nei settori: {settori}."
     risposta_faq_2 = f"{scadenza}. È consigliabile avviare la verifica tecnica preliminare per rispettare tutti i requisiti documentali GSE/ENEA."
@@ -1349,7 +1402,7 @@ def pubblica_bozza_wordpress(dati, img_bytes=None, mime_type="image/png", stato_
         "mainEntity": [
             {
                 "@type": "Question",
-                "name": f"Chi può accedere o è interessato da: {titolo}?",
+                "name": f"Chi può accedere o è interessato da: {focus_keyword}?",
                 "acceptedAnswer": {"@type": "Answer", "text": risposta_faq_1}
             },
             {
@@ -1365,31 +1418,63 @@ def pubblica_bozza_wordpress(dati, img_bytes=None, mime_type="image/png", stato_
         ]
     }
 
+    # 4. Layout HTML con palette ufficiale EnerTekno (#062834 Blu Petrolio + #10E3B2 Verde Acqua)
     html_articolo = f"""
-<p><em>Analisi tecnica a cura di <strong>{NOME_EGE}</strong> — {CERTIFICAZIONE_EGE} | Desk Tecnico <strong>EnerTekno</strong></em></p>
-<p><strong>Ambito e settori coinvolti:</strong> {settori}</p>
+<div style="background-color:#ffffff; color:#1e293b; font-size:16px; line-height:1.75; max-width:860px; margin:0 auto; padding:10px 4px;">
+  
+  <div style="background-color:#062834; border-left:5px solid #10E3B2; padding:18px 22px; margin-bottom:28px; border-radius:10px; color:#ffffff;">
+    <div style="color:#10E3B2; font-size:12px; font-weight:700; letter-spacing:1px; text-transform:uppercase; margin-bottom:6px;">
+      DESK TECNICO ENERTEKNO • EFFICIENZA & TRANSIZIONE
+    </div>
+    <div style="font-size:15px; color:#f1f5f9;">
+      Analisi a cura di <strong style="color:#ffffff;">{NOME_EGE}</strong> — <span style="color:#10E3B2; font-weight:600;">{CERTIFICAZIONE_EGE}</span>
+    </div>
+    <div style="font-size:14px; color:#cbd5e1; margin-top:4px;">
+      <strong>Ambito e settori coinvolti:</strong> {settori}
+    </div>
+  </div>
 
-<h2>Sintesi Operativa</h2>
-<p>{sintesi}</p>
+  <h2 style="color:#062834; font-size:23px; font-weight:700; border-bottom:2px solid #10E3B2; padding-bottom:6px; margin-top:30px; margin-bottom:14px;">
+    {focus_keyword}: Sintesi Operativa
+  </h2>
+  <p style="color:#1e293b; margin-bottom:20px;">{sintesi}</p>
 
-<h2>Impatto Economico, Incentivi e Ritorno dell'Investimento</h2>
-<p>{impatto if valore_significativo(impatto) else "Valutazione tecnico-economica personalizzata in base ai profili di carico e alla taglia dell'impianto."}</p>
+  <h2 style="color:#062834; font-size:23px; font-weight:700; border-bottom:2px solid #10E3B2; padding-bottom:6px; margin-top:30px; margin-bottom:14px;">
+    Impatto Economico, Incentivi e Ritorno dell'Investimento
+  </h2>
+  <p style="color:#1e293b; margin-bottom:20px;">{impatto if valore_significativo(impatto) else "Valutazione tecnico-economica personalizzata in base ai profili di carico e alla taglia dell'impianto."}</p>
 
-<h2>Requisiti Tecnici e Procedure Operative (GSE / ENEA / CSEA)</h2>
-<p>{procedure if valore_significativo(procedure) else "Verifica preliminare di conformità normativa, diagnosi energetica e requisiti documentali."}</p>
+  <h2 style="color:#062834; font-size:23px; font-weight:700; border-bottom:2px solid #10E3B2; padding-bottom:6px; margin-top:30px; margin-bottom:14px;">
+    Requisiti Tecnici e Procedure Operative (GSE / ENEA / CSEA)
+  </h2>
+  <p style="color:#1e293b; margin-bottom:26px;">{procedure if valore_significativo(procedure) else "Verifica preliminare di conformità normativa, diagnosi energetica e requisiti documentali."}</p>
 
-<hr />
+  <div style="background-color:#f4fbf9; border:1px solid #10E3B2; border-radius:12px; padding:24px; margin-top:32px;">
+    <h2 style="color:#062834; font-size:21px; font-weight:700; margin-top:0; margin-bottom:18px;">
+      Domande Frequenti (FAQ Tecniche)
+    </h2>
 
-<h2>Domande Frequenti (FAQ Tecniche)</h2>
-<h3>Chi può accedere o è interessato da questa misura?</h3>
-<p>{risposta_faq_1}</p>
+    <h3 style="color:#0A3644; font-size:17px; font-weight:700; margin-bottom:6px;">
+      Chi può accedere o è interessato da questa misura?
+    </h3>
+    <p style="color:#334155; margin-bottom:16px;">{risposta_faq_1}</p>
 
-<h3>Quali sono le tempistiche e le scadenze da rispettare?</h3>
-<p>{risposta_faq_2}</p>
+    <h3 style="color:#0A3644; font-size:17px; font-weight:700; margin-bottom:6px;">
+      Quali sono le tempistiche e le scadenze da rispettare?
+    </h3>
+    <p style="color:#334155; margin-bottom:16px;">{risposta_faq_2}</p>
 
-<h3>Come avviare una verifica con EnerTekno?</h3>
-<p>{azione}<br />
-Contatto diretto Desk Tecnico EnerTekno: <strong>WhatsApp {WHATSAPP_DISPLAY}</strong></p>
+    <h3 style="color:#0A3644; font-size:17px; font-weight:700; margin-bottom:6px;">
+      Come avviare una verifica tecnica con EnerTekno?
+    </h3>
+    <p style="color:#334155; margin-bottom:14px;">{azione}</p>
+
+    <div style="background-color:#062834; color:#ffffff; padding:14px 18px; border-radius:8px; font-size:15px;">
+      <strong style="color:#10E3B2;">Contatto diretto Desk Tecnico EnerTekno:</strong> 
+      <a href="https://wa.me/{WHATSAPP_NUMERO}" style="color:#ffffff; font-weight:700; text-decoration:underline;">WhatsApp {WHATSAPP_DISPLAY}</a>
+    </div>
+  </div>
+</div>
 
 <script type="application/ld+json">
 {json.dumps(schema_faq, ensure_ascii=False)}
@@ -1399,8 +1484,16 @@ Contatto diretto Desk Tecnico EnerTekno: <strong>WhatsApp {WHATSAPP_DISPLAY}</st
     payload_post = {
         "title": titolo,
         "content": html_articolo.strip(),
-        "status": stato_articolo
+        "excerpt": riassunto_wp,
+        "status": stato_articolo,
+        "meta": {
+            "rank_math_focus_keyword": focus_keyword,
+            "rank_math_description": meta_description,
+            "rank_math_title": f"{titolo} | EnerTekno"[:65]
+        }
     }
+    if cat_id:
+        payload_post["categories"] = [cat_id]
     if featured_media_id:
         payload_post["featured_media"] = featured_media_id
 
@@ -1413,7 +1506,7 @@ Contatto diretto Desk Tecnico EnerTekno: <strong>WhatsApp {WHATSAPP_DISPLAY}</st
         )
         if r_post.status_code in (200, 201):
             link_post = r_post.json().get("link")
-            print(f"    [WordPress OK] Articolo creato ({stato_articolo}): {link_post}")
+            print(f"    [WordPress OK] Articolo creato ({stato_articolo}) con brand EnerTekno & Rank Math SEO: {link_post}")
             return link_post
         else:
             print(f"    [WordPress ERRORE] {r_post.status_code}: {r_post.text}")
