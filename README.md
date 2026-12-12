@@ -6,6 +6,7 @@
 Archivio tecnico aggiornato su **Conto Termico 3.0**, **FER X**, **BESS (Sistemi di Accumulo)**, **Fotovoltaico Industriale**, **Diagnosi Energetiche UNI CEI EN 16247** e **Imprese Energivore / Gasivore (CSEA / ENEA)**.
 
 ## Ultime Guide e Schede Tecniche Pubblicate
+- [2026-12-12-caro-energia-e-gas-l-autoproduzione-pv-e-bess-contro-la-volatilit](./guide_tecniche/2026-12-12-caro-energia-e-gas-l-autoproduzione-pv-e-bess-contro-la-volatilit.md)
 - [2026-12-11-spread-energetico-e-boom-fotovoltaico-il-ruolo-strategico-dei-bes](./guide_tecniche/2026-12-11-spread-energetico-e-boom-fotovoltaico-il-ruolo-strategico-dei-bes.md)
 - [2026-12-11-nomina-energy-manager-2026-termine-perentorio-il-30-aprile](./guide_tecniche/2026-12-11-nomina-energy-manager-2026-termine-perentorio-il-30-aprile.md)
 - [2026-12-11-il-nuovo-spread-energetico-come-difendere-l-industria-alimentare-](./guide_tecniche/2026-12-11-il-nuovo-spread-energetico-come-difendere-l-industria-alimentare-.md)
