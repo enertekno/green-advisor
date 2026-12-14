@@ -2,8 +2,10 @@ name: Agente Enertekno Multi-Canale
 
 on:
   schedule:
-    # Ogni lunedì alle 08:30 ora italiana (07:30 UTC in inverno)
-    - cron: '30 7 * * 1'
+    # Mattina alle 08:30 italiane (07:30 UTC) dal lunedì al venerdì
+    - cron: '30 7 * * 1-5'
+    # Tardo pomeriggio alle 17:30 italiane (16:30 UTC) dal lunedì al venerdì
+    - cron: '30 16 * * 1-5'
   workflow_dispatch:
 
 permissions:
@@ -27,15 +29,26 @@ jobs:
           python -m pip install --upgrade pip
           if [ -f requirements.txt ]; then pip install -r requirements.txt; fi
 
+      - name: Imposta finestra social (Lun, Mer, Ven mattina)
+        id: finestra
+        run: |
+          GIORNO=$(date -u +%u)
+          ORA=$(date -u +%H)
+          if [[ "$GIORNO" =~ ^(1|3|5)$ && "$ORA" == "07" ]] || [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            echo "attiva_social=true" >> $GITHUB_OUTPUT
+          else
+            echo "attiva_social=false" >> $GITHUB_OUTPUT
+          fi
+
       - name: Avvia l'Agente
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-          LINKEDIN_ACCESS_TOKEN: ${{ secrets.LINKEDIN_ACCESS_TOKEN }}
-          LINKEDIN_PERSON_URN: ${{ secrets.LINKEDIN_PERSON_URN }}
-          FB_PAGE_ID: ${{ secrets.FB_PAGE_ID }}
-          FB_PAGE_ACCESS_TOKEN: ${{ secrets.FB_PAGE_ACCESS_TOKEN }}
+          LINKEDIN_ACCESS_TOKEN: ${{ steps.finestra.outputs.attiva_social == 'true' && secrets.LINKEDIN_ACCESS_TOKEN || '' }}
+          LINKEDIN_PERSON_URN: ${{ steps.finestra.outputs.attiva_social == 'true' && secrets.LINKEDIN_PERSON_URN || '' }}
+          FB_PAGE_ID: ${{ steps.finestra.outputs.attiva_social == 'true' && secrets.FB_PAGE_ID || '' }}
+          FB_PAGE_ACCESS_TOKEN: ${{ steps.finestra.outputs.attiva_social == 'true' && secrets.FB_PAGE_ACCESS_TOKEN || '' }}
           WP_URL: ${{ secrets.WP_URL }}
           WP_USER: ${{ secrets.WP_USER }}
           WP_APP_PASSWORD: ${{ secrets.WP_APP_PASSWORD }}
