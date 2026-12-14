@@ -2,8 +2,8 @@ name: Agente Enertekno Multi-Canale
 
 on:
   schedule:
-    # Mattina alle 08:30 italiane (07:30 UTC) dal lunedì al venerdì
-    - cron: '30 7 * * 1-5'
+    # Mattina alle 08:40 italiane (07:40 UTC) per dare tempo alla newsletter delle 08:30 di uscire
+    - cron: '40 7 * * 1-5'
     # Tardo pomeriggio alle 17:30 italiane (16:30 UTC) dal lunedì al venerdì
     - cron: '30 16 * * 1-5'
   workflow_dispatch:
@@ -29,12 +29,50 @@ jobs:
           python -m pip install --upgrade pip
           if [ -f requirements.txt ]; then pip install -r requirements.txt; fi
 
-      - name: Imposta finestra social (Lun, Mer, Ven mattina)
+      - name: Imposta finestra social (Lun, Mer, Ven mattina con blocco automatico post/newsletter)
         id: finestra
+        env:
+          LINKEDIN_ACCESS_TOKEN: ${{ secrets.LINKEDIN_ACCESS_TOKEN }}
+          LINKEDIN_PERSON_URN: ${{ secrets.LINKEDIN_PERSON_URN }}
+          FB_PAGE_ID: ${{ secrets.FB_PAGE_ID }}
+          FB_PAGE_ACCESS_TOKEN: ${{ secrets.FB_PAGE_ACCESS_TOKEN }}
         run: |
+          OGGI=$(date -u +%Y-%m-%d)
           GIORNO=$(date -u +%u)
           ORA=$(date -u +%H)
-          if [[ "$GIORNO" =~ ^(1|3|5)$ && "$ORA" == "07" ]] || [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+          SALTA_SOCIAL="false"
+
+          # 1. Controlla se la data è presente in skip_social.txt (opzionale, per blocchi manuali)
+          if [ -f "skip_social.txt" ] && grep -Fxq "$OGGI" skip_social.txt; then
+            echo "Data $OGGI trovata in skip_social.txt. Salto pubblicazione social."
+            SALTA_SOCIAL="true"
+          fi
+
+          # 2. Controlla se hai già pubblicato oggi su Facebook
+          if [ "$SALTA_SOCIAL" == "false" ] && [ -n "$FB_PAGE_ID" ] && [ -n "$FB_PAGE_ACCESS_TOKEN" ]; then
+            FB_DATA=$(curl -s "https://graph.facebook.com/v19.0/${FB_PAGE_ID}/posts?fields=created_time&limit=1&access_token=${FB_PAGE_ACCESS_TOKEN}" | grep -o '"created_time":"[^"]*"' | head -n1 | cut -d'"' -f4 | cut -d'T' -f1)
+            if [ "$FB_DATA" == "$OGGI" ]; then
+              echo "Rilevata pubblicazione odierna su Facebook ($FB_DATA). Salto sia FB che LinkedIn."
+              SALTA_SOCIAL="true"
+            fi
+          fi
+
+          # 3. Controlla se hai già pubblicato oggi su LinkedIn (se il token ha permesso di lettura)
+          if [ "$SALTA_SOCIAL" == "false" ] && [ -n "$LINKEDIN_ACCESS_TOKEN" ] && [ -n "$LINKEDIN_PERSON_URN" ]; then
+            LI_TS=$(curl -s -H "Authorization: Bearer ${LINKEDIN_ACCESS_TOKEN}" -H "X-Restli-Protocol-Version: 2.0.0" "https://api.linkedin.com/v2/ugcPosts?q=authors&authors=List(${LINKEDIN_PERSON_URN})&count=1" | grep -o '"created":{"time":[0-9]*' | grep -o '[0-9]*')
+            if [ -n "$LI_TS" ]; then
+              LI_DATA=$(date -u -d "@$((LI_TS / 1000))" +%Y-%m-%d 2>/dev/null || true)
+              if [ "$LI_DATA" == "$OGGI" ]; then
+                echo "Rilevata pubblicazione odierna su LinkedIn ($LI_DATA). Salto sia FB che LinkedIn."
+                SALTA_SOCIAL="true"
+              fi
+            fi
+          fi
+
+          # 4. Imposta output finale
+          if [[ "$SALTA_SOCIAL" == "true" && "${{ github.event_name }}" != "workflow_dispatch" ]]; then
+            echo "attiva_social=false" >> $GITHUB_OUTPUT
+          elif [[ "$GIORNO" =~ ^(1|3|5)$ && "$ORA" == "07" ]] || [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
             echo "attiva_social=true" >> $GITHUB_OUTPUT
           else
             echo "attiva_social=false" >> $GITHUB_OUTPUT
