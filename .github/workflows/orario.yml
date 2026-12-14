@@ -2,9 +2,8 @@ name: Agente Enertekno Multi-Canale
 
 on:
   schedule:
-    # 08:30, 12:00 e 17:30 ora italiana invernale (07:30, 11:00, 16:30 UTC)
-    - cron: '30 7,16 * * 1-5'
-    - cron: '0 11 * * 1-5'
+    # Ogni lunedì alle 08:30 ora italiana (07:30 UTC in inverno)
+    - cron: '30 7 * * 1'
   workflow_dispatch:
 
 permissions:
@@ -26,12 +25,13 @@ jobs:
       - name: Installa le dipendenze
         run: |
           python -m pip install --upgrade pip
-          pip install requests feedparser beautifulsoup4 google-genai pillow tzdata
+          if [ -f requirements.txt ]; then pip install -r requirements.txt; fi
 
       - name: Avvia l'Agente
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           LINKEDIN_ACCESS_TOKEN: ${{ secrets.LINKEDIN_ACCESS_TOKEN }}
           LINKEDIN_PERSON_URN: ${{ secrets.LINKEDIN_PERSON_URN }}
           FB_PAGE_ID: ${{ secrets.FB_PAGE_ID }}
@@ -45,6 +45,5 @@ jobs:
         run: |
           git config --local user.email "github-actions[bot]@users.noreply.github.com"
           git config --local user.name "github-actions[bot]"
-          git add storico.db
-          git add -A manual_posts/ published/ guide_tecniche/ README.md llms.txt 2>/dev/null || true
+          git add .
           git diff --quiet && git diff --staged --quiet || (git commit -m "Aggiornamento storico, guide tecniche GEO e post" && git push)
