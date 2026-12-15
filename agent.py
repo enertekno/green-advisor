@@ -72,6 +72,12 @@ MAX_POST_LINKEDIN_SETTIMANA = 4   # Max 4 post a settimana su LinkedIn
 CARTELLA_POST_MANUALI = "manual_posts"
 CARTELLA_POST_PUBBLICATI = "published"
 
+# Blocco rigido di sessione: impedisce in ogni caso più di 1 post per esecuzione
+SOCIAL_PUBBLICATO_IN_QUESTA_SESSIONE = {
+    "linkedin": False,
+    "facebook": False
+}
+
 # -------------------------------------------------------------
 # SETTORI TARGET VERTICALI ENERTEKNO
 # -------------------------------------------------------------
@@ -345,6 +351,8 @@ def post_social_pubblicati_oggi(piattaforma):
 
 
 def puo_pubblicare_su_linkedin():
+    if SOCIAL_PUBBLICATO_IN_QUESTA_SESSIONE["linkedin"]:
+        return False
     if post_social_pubblicati_oggi("linkedin") >= MAX_POST_SOCIAL_GIORNALIERI:
         return False
     conn = sqlite3.connect("storico.db")
@@ -360,10 +368,13 @@ def puo_pubblicare_su_linkedin():
 
 
 def puo_pubblicare_su_facebook():
+    if SOCIAL_PUBBLICATO_IN_QUESTA_SESSIONE["facebook"]:
+        return False
     return post_social_pubblicati_oggi("facebook") < MAX_POST_SOCIAL_GIORNALIERI
 
 
 def registra_post_social(piattaforma):
+    SOCIAL_PUBBLICATO_IN_QUESTA_SESSIONE[piattaforma] = True
     ora_iso = adesso_italia().strftime('%Y-%m-%d %H:%M:%S')
     conn = sqlite3.connect("storico.db")
     c = conn.cursor()
@@ -781,7 +792,7 @@ def estrai_novita_fonti():
             pass
 
     random.shuffle(novita_secondarie)
-    return novita_secondarie + novita_prioritarie
+    return novita_prioritarie + novita_secondarie
 
 
 # -------------------------------------------------------------
@@ -829,7 +840,7 @@ def analizza_pagina(url):
 
 
 # -------------------------------------------------------------
-# VALUTAZIONE AI RIGOROSA + SCHEDE TELEGRAM WHITE-LABEL SENZA N/A
+# VALUTAZIONE AI RIGOROSA + PUNTEGGIO TENDENZA + SCHEDE TELEGRAM
 # -------------------------------------------------------------
 def valuta_documento_con_ai(titolo, fonte, testo, allegati):
     pdf_bytes, nome_pdf = scarica_primo_pdf(allegati)
@@ -867,14 +878,21 @@ def valuta_documento_con_ai(titolo, fonte, testo, allegati):
   - Infrastrutture pubbliche (strade, ponti, ferrovie, porti, aeroporti, dighe, acquedotti, trasporto pubblico, lavori stradali).
   - Notizie politiche generiche, cronaca, geopolitica o temi ambientali privi di risvolti impiantistici, normativi o agevolativi.
 
+    PUNTEGGIO DI TENDENZA E URGENZA B2B (`punteggio_tendenza` da 1 a 100):
+    Assegna un punteggio intero da 1 a 100 in base all'attrattività e attualità della notizia per un post LinkedIn/Facebook oggi:
+    - 90–100: Apertura/chiusura imminente di bandi nazionali ad alta dotazione (es. Conto Termico 3.0, Transizione 5.0, FER X, Agrisolare), nuovi decreti/circolari GSE-ARERA-CSEA appena pubblicati o variazioni forti sui costi energia/bollette imprese.
+    - 75–89: Bandi regionali/camerali attivi con fondo perduto rilevante, chiarimenti operativi su diagnosi energetiche, BESS industriale o sgravi energivori.
+    - 50–74: Approfondimenti tecnici, dati di mercato o aggiornamenti normativi di medio interesse senza scadenza immediata.
+    - Sotto 50: Notizie marginali o poco rilevanti per i decisori aziendali.
+
     REGOLE FONDAMENTALI PER LE SCHEDE TELEGRAM (ANTI-N/A E WHITE-LABEL):
 1. DIVIETO ASSOLUTO DI "N/A" O CAMPI VUOTI:
   - Non scrivere MAI "N/A", "Non applicabile", "Non disponibile" o simili.
   - Se un canale non è destinatario pertinente dell'articolo (ad esempio: articolo solo per residenziale/condomini -> NON riguarda le PMI), **OMETTI COMPLETAMENTE** la chiave `"PMI"` dall'oggetto `"schede"`.
   - Smistamento canali:
-    * Solo PRIVATI / CONDOMINI / RESIDENZIALE: includi SOLO `"INSTALLATORI"` e `"PROFESSIONISTI"`.
-    * IMPRESE / INDUSTRIA / ENERGIVORE / FER X / DL BOLLETTE / CONTO TERMICO: includi `"PMI"`, `"INSTALLATORI"`, `"PROFESSIONISTI"`.
-    * Specificatamente per PUBBLICA AMMINISTRAZIONE (edifici pubblici): includi `"ENTI"`.
+    - Solo PRIVATI / CONDOMINI / RESIDENZIALE: includi SOLO `"INSTALLATORI"` e `"PROFESSIONISTI"`.
+    - IMPRESE / INDUSTRIA / ENERGIVORE / FER X / DL BOLLETTE / CONTO TERMICO: includi `"PMI"`, `"INSTALLATORI"`, `"PROFESSIONISTI"`.
+    - Specificatamente per PUBBLICA AMMINISTRAZIONE (edifici pubblici): includi `"ENTI"`.
 2. DISTINZIONE TRA BANDO E NOTA TECNICA (`tipo_scheda`):
   - Se l'articolo riguarda un **bando, incentivo, decreto attuativo, asta GSE o scadenza fiscale/normativa** con requisiti e termini: imposta `"tipo_scheda": "BANDO_INCENTIVO"`.
   - Se l'articolo è un **approfondimento tecnico, norma CEI/UNI, indagine sui consumi o analisi di mercato/prezzi energia** senza sportello/scadenza: imposta `"tipo_scheda": "APPROFONDIMENTO_TECNICO"`. In questo caso valorizza comunque tutti i campi della scheda in chiave consulenziale (cosa emerge dai dati, impatto sugli impianti/bollette, azione tecnica consigliata da Enertekno), senza mai lasciare campi vuoti.
@@ -893,6 +911,7 @@ def valuta_documento_con_ai(titolo, fonte, testo, allegati):
     Compila il JSON restituendo in `"schede"` ESCLUSIVAMENTE i canali realmente pertinenti:
     {{
       "pertinente": true,
+      "punteggio_tendenza": 85,
       "tipo_scheda": "BANDO_INCENTIVO" oppure "APPROFONDIMENTO_TECNICO",
       "categoria": "ANTICIPAZIONE_MANOVRA" oppure "INCENTIVO_IMPRESE" oppure "INCENTIVO_PRIVATI_FAMIGLIE" oppure "PROCEDURA_CONTO_TERMICO_NORMATIVA",
       "settori_coinvolti": "Settore specifico",
@@ -1580,6 +1599,9 @@ def carica_immagine_linkedin(person_urn, img_bytes, mime_type):
 def pubblica_linkedin(testo_post, img_bytes=None, mime_type="image/jpeg", forza_pubblicazione=False):
     if not LINKEDIN_ACCESS_TOKEN or not testo_post:
         return False
+    if SOCIAL_PUBBLICATO_IN_QUESTA_SESSIONE["linkedin"]:
+        print("    [LinkedIn SKIP] 1 post già pubblicato in questa esecuzione.")
+        return False
     if not forza_pubblicazione and not puo_pubblicare_su_linkedin():
         print("    [LinkedIn SKIP] Limite giornaliero (1/giorno) o settimanale raggiunto.")
         return False
@@ -1659,6 +1681,9 @@ def pubblica_linkedin(testo_post, img_bytes=None, mime_type="image/jpeg", forza_
 def pubblica_facebook(testo_post, img_bytes=None, mime_type="image/jpeg", forza_pubblicazione=False):
     if not FB_PAGE_ID or not FB_PAGE_ACCESS_TOKEN or not testo_post:
         return False
+    if SOCIAL_PUBBLICATO_IN_QUESTA_SESSIONE["facebook"]:
+        print("    [Facebook SKIP] 1 post già pubblicato in questa esecuzione.")
+        return False
     if not forza_pubblicazione and not puo_pubblicare_su_facebook():
         print("    [Facebook SKIP] Limite giornaliero (1/giorno) già raggiunto.")
         return False
@@ -1732,6 +1757,7 @@ def verifica_e_pubblica_alert_energivore():
 
             dati_alert = {
                 "pertinente": True,
+                "punteggio_tendenza": 95,
                 "tipo_scheda": "BANDO_INCENTIVO",
                 "categoria": "PROCEDURA_CONTO_TERMICO_NORMATIVA",
                 "settori_coinvolti": scad["settori"],
@@ -1797,7 +1823,7 @@ def verifica_e_pubblica_alert_energivore():
 
 
 # -------------------------------------------------------------
-# AVVIO OPERATIVO CONTROLLATO
+# AVVIO OPERATIVO CONTROLLATO (SELEZIONA SOLO LA NOTIZIA PIÙ IN TENDENZA)
 # -------------------------------------------------------------
 def avvia_agente():
     ora_italiana = adesso_italia().strftime("%Y-%m-%d %H:%M (%Z)")
@@ -1814,7 +1840,7 @@ def avvia_agente():
 
     # 2. Priorità assoluta ai post manuali (manual_posts/YYYY-MM-DD.md)
     if gestisci_post_manuale_del_giorno():
-        print("\n✅ Post manuale pubblicato con successo. News automatiche social saltate per oggi.")
+        print("\n✅ Post manuale pubblicato con successo (1 solo post). News automatiche social saltate per oggi.")
         return
 
     # 3. Controllo tetto massimo giornaliero Telegram (3 notifiche al giorno)
@@ -1828,20 +1854,19 @@ def avvia_agente():
 
     # 4. Controllo prioritario scadenze energivore/diagnosi (3 mesi prima)
     if verifica_e_pubblica_alert_energivore():
-        print("\n✅ Pubblicato alert scadenza energivore con preavviso a 3 mesi.")
+        print("\n✅ Pubblicato alert scadenza energivore con preavviso a 3 mesi (1 solo post).")
         return
 
-    # 5. Scansione fonti mappate
+    # 5. Scansione fonti mappate e raccolta di tutti i candidati pertinenti per scegliere il più in tendenza
     voci = estrai_novita_fonti()
     print(f"Scansione completata: {len(voci)} elementi candidati.\n")
 
-    conteggio_inviati_sessione = 0
     chiamate_ai_effettuate = 0
     MAX_CHIAMATE_AI = 20
-    TARGET_INVII_FASCIA = 1
+    candidati_pertinenti = []
 
     for idx, voce in enumerate(voci, start=1):
-        if conteggio_inviati_sessione >= TARGET_INVII_FASCIA or chiamate_ai_effettuate >= MAX_CHIAMATE_AI:
+        if chiamate_ai_effettuate >= MAX_CHIAMATE_AI:
             break
 
         id_elemento = voce["id"]
@@ -1865,41 +1890,56 @@ def avvia_agente():
         valutazione = valuta_documento_con_ai(voce["titolo"], voce["fonte"], testo, allegati)
 
         if valutazione.get("pertinente") and valutazione.get("schede"):
-            destinatari = list(valutazione["schede"].keys())
-            settori_rilevati = valutazione.get("settori_coinvolti", "Industria & Terziario")
-            print(f"  -> Tipo scheda: {valutazione.get('tipo_scheda')} | Settori: {settori_rilevati}")
-            print(f"  -> Destinatari candidati: {destinatari}")
-
-            inoltra_a_canali(valutazione, voce["link"])
-            salva_guida_tecnica_geo(valutazione)
-
-            img_bytes, mime_type = genera_immagine_social(
-                valutazione.get("image_prompt", voce["titolo"]),
-                valutazione.get("titolo_efficace", voce["titolo"]),
-                valutazione.get("settore_badge", "EFFICIENZA ENERGETICA")
-            )
-
-            pubblica_bozza_wordpress(valutazione, img_bytes=img_bytes, mime_type=mime_type, stato_articolo="draft")
-
-            if puo_pubblicare_su_linkedin() or puo_pubblicare_su_facebook():
-                print("  -> Pubblicazione Social (LinkedIn & Facebook EnerTekno - Zero Link)...")
-                pubblica_linkedin(valutazione.get("linkedin_post", ""), img_bytes=img_bytes, mime_type=mime_type)
-                pubblica_facebook(valutazione.get("facebook_post", ""), img_bytes=img_bytes, mime_type=mime_type)
-            else:
-                print("  -> [Social SKIP] Limite di 1 post social al giorno già raggiunto: inviato solo su Telegram e WordPress.")
-
-            conteggio_inviati_sessione += 1
-            registra_elemento(id_elemento, tipologia='notizia_o_bando')
+            score = int(valutazione.get("punteggio_tendenza", 50))
+            print(f"  -> Candidato valido | Punteggio tendenza: {score}/100 | Titolo: {valutazione.get('titolo_efficace')}")
+            candidati_pertinenti.append({
+                "score": score,
+                "voce": voce,
+                "valutazione": valutazione
+            })
         elif valutazione.get("errore_api"):
             print("  -> [AI SKIP] Errore temporaneo API (503/429): articolo NON salvato in storico.db, verrà riprovato.")
         else:
             print("  -> Scartato dall'AI (non strettamente in target).")
             registra_elemento(id_elemento, tipologia='non_pertinente')
 
-    if conteggio_inviati_sessione == 0:
+    if not candidati_pertinenti:
         print("\n✅ Nessuna novità rilevante in questa fascia oraria: nessun messaggio inviato.")
+        return
+
+    # Ordina i candidati dal punteggio di tendenza più alto al più basso e seleziona SOLO il migliore (top 1)
+    candidati_pertinenti.sort(key=lambda x: x["score"], reverse=True)
+    migliore = candidati_pertinenti[0]
+    voce = migliore["voce"]
+    valutazione = migliore["valutazione"]
+
+    print(f"\n🏆 [SELEZIONATO IL PIÙ IN TENDENZA ({migliore['score']}/100) su {len(candidati_pertinenti)} validi]: {valutazione.get('titolo_efficace')}")
+
+    destinatari = list(valutazione["schede"].keys())
+    settori_rilevati = valutazione.get("settori_coinvolti", "Industria & Terziario")
+    print(f"  -> Tipo scheda: {valutazione.get('tipo_scheda')} | Settori: {settori_rilevati}")
+    print(f"  -> Destinatari candidati: {destinatari}")
+
+    inoltra_a_canali(valutazione, voce["link"])
+    salva_guida_tecnica_geo(valutazione)
+
+    img_bytes, mime_type = genera_immagine_social(
+        valutazione.get("image_prompt", voce["titolo"]),
+        valutazione.get("titolo_efficace", voce["titolo"]),
+        valutazione.get("settore_badge", "EFFICIENZA ENERGETICA")
+    )
+
+    pubblica_bozza_wordpress(valutazione, img_bytes=img_bytes, mime_type=mime_type, stato_articolo="draft")
+
+    if puo_pubblicare_su_linkedin() or puo_pubblicare_su_facebook():
+        print("  -> Pubblicazione Social UNICA (LinkedIn & Facebook EnerTekno - Zero Link)...")
+        pubblica_linkedin(valutazione.get("linkedin_post", ""), img_bytes=img_bytes, mime_type=mime_type)
+        pubblica_facebook(valutazione.get("facebook_post", ""), img_bytes=img_bytes, mime_type=mime_type)
     else:
-        print(f"\n✅ Ciclo completato: inviata {conteggio_inviati_sessione} scheda in target (Totale Telegram oggi: {inviate_oggi + conteggio_inviati_sessione}/{MAX_NOTIFICHE_GIORNALIERE}).")
+        print("  -> [Social SKIP] Limite di 1 post social raggiunto o finestra chiusa: inviato solo su Telegram e WordPress.")
+
+    registra_elemento(voce["id"], tipologia='notizia_o_bando')
+    print(f"\n✅ Ciclo completato: pubblicata 1 sola scheda prioritaria (Totale Telegram oggi: {inviate_oggi + 1}/{MAX_NOTIFICHE_GIORNALIERE}).")
 
 
 if __name__ == "__main__":
