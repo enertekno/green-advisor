@@ -60,6 +60,7 @@ WP_URL = (os.getenv("WP_URL") or "").strip().rstrip("/")
 WP_USER = (os.getenv("WP_USER") or "").strip()
 WP_APP_PASSWORD = (os.getenv("WP_APP_PASSWORD") or "").strip()
 
+# Ordine modelli: prima i più stabili/leggeri, poi fallback
 MODELLI_DISPONIBILI = [
     "gemini-2.5-flash",
     "gemini-3.5-flash-lite",
@@ -69,7 +70,9 @@ MODELLI_DISPONIBILI = [
 MAX_NOTIFICHE_GIORNALIERE = 3     # Max 3 schede Telegram al giorno
 MAX_POST_SOCIAL_GIORNALIERI = 1   # Max 1 post al giorno su LinkedIn e Facebook
 MAX_POST_LINKEDIN_SETTIMANA = 4   # Max 4 post a settimana su LinkedIn
-MAX_CHIAMATE_AI = 20
+MAX_CANDIDATI_TRIAGE = 15         # Max articoli valutati in Fase 1 (lightweight)
+MAX_CARATTERI_TRIAGE = 2500       # Testo inviato in Fase 1
+MAX_CARATTERI_GENERAZIONE = 10000 # Testo inviato in Fase 2 (solo vincitore)
 MAX_WORKERS_RETE = 8
 
 CARTELLA_POST_MANUALI = "manual_posts"
@@ -79,13 +82,11 @@ HEADERS_HTTP = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
 }
 
-# Blocco rigido di sessione: impedisce in ogni caso più di 1 post per esecuzione
 SOCIAL_PUBBLICATO_IN_QUESTA_SESSIONE = {
     "linkedin": False,
     "facebook": False
 }
 
-# Stato runtime per evitare di perdere minuti su modelli in 503/404/down
 _GENAI_CLIENT = None
 _ERRORI_CONSECUTIVI_MODELLO = {}
 _MODELLI_IN_COOLDOWN = set()
@@ -95,8 +96,8 @@ _CACHE_IDS_NOTIFICATI = set()
 # SETTORI TARGET VERTICALI ENERTEKNO
 # -------------------------------------------------------------
 SETTORI_VERTICALI = [
-    "Agroalimentare (pastifici, industria alimentare, industria dolciaria, industria avicola, caseifici, trasformazione)",
-    "Manifatturiero (lavorazione plastica, gomma, alluminio, ferro, trattamenti termici industriali, farmaceutica, tessile, metalmeccanica)",
+    "Agroalimentare (pastifici, industria alimentare, dolciaria, avicola, caseifici, trasformazione)",
+    "Manifatturiero (plastica, gomma, alluminio, ferro, trattamenti termici, farmaceutica, tessile, metalmeccanica)",
     "Logistica & Catena del Freddo (magazzini refrigerati, hub logistici, celle frigorifere)",
     "Hotel & Terziario (strutture ricettive, centri commerciali, direzionale, cliniche/RSA)",
     "Condomini Centralizzati & Residenziale (centrali termiche condominiali, contabilizzazione, riqualificazione impianti)"
@@ -222,23 +223,70 @@ GUIDE_CONTO_TERMICO_INSTALLATORI = [
 
 
 # -------------------------------------------------------------
-# CLIENT GEMINI CONDIVISO (CON TIMEOUT)
+# CLIENT GEMINI CONDIVISO + CHIAMATA JSON CON CIRCUIT BREAKER
 # -------------------------------------------------------------
 def get_genai_client():
     global _GENAI_CLIENT
     if _GENAI_CLIENT is None:
         _GENAI_CLIENT = genai.Client(
             api_key=GEMINI_API_KEY,
-            http_options=types.HttpOptions(timeout=35000)  # 35s max per chiamata
+            http_options=types.HttpOptions(timeout=35000)
         )
     return _GENAI_CLIENT
+
+
+def _chiama_gemini_json(parti_contenuto, max_output_tokens=2000, fase="AI"):
+    client = get_genai_client()
+    modelli_attivi = [m for m in MODELLI_DISPONIBILI if m not in _MODELLI_IN_COOLDOWN]
+    if not modelli_attivi:
+        _MODELLI_IN_COOLDOWN.clear()
+        modelli_attivi = MODELLI_DISPONIBILI
+
+    for mod in modelli_attivi:
+        try:
+            print(f"    [{fase}] Chiamata {mod} (max_out={max_output_tokens})...")
+            response = client.models.generate_content(
+                model=mod,
+                contents=parti_contenuto,
+                config=types.GenerateContentConfig(
+                    response_mime_type="application/json",
+                    max_output_tokens=max_output_tokens,
+                    temperature=0.2 if fase == "TRIAGE" else 0.5
+                ),
+            )
+            raw_text = (response.text or "").strip()
+            _ERRORI_CONSECUTIVI_MODELLO[mod] = 0
+            time.sleep(1.0)
+            return json.loads(raw_text)
+        except Exception as e:
+            err = str(e)
+            print(f"    [{fase} ERRORE {mod}] {err[:180]}")
+            if "404" in err or "NOT_FOUND" in err:
+                _MODELLI_IN_COOLDOWN.add(mod)
+                print(f"    [AI COOLDOWN] {mod} rimosso per il resto della run (404 NOT_FOUND).")
+                continue
+            elif any(x in err for x in ("503", "UNAVAILABLE", "disconnected", "Timeout", "timeout", "504", "DEADLINE_EXCEEDED")):
+                _ERRORI_CONSECUTIVI_MODELLO[mod] = _ERRORI_CONSECUTIVI_MODELLO.get(mod, 0) + 1
+                if _ERRORI_CONSECUTIVI_MODELLO[mod] >= 3:
+                    _MODELLI_IN_COOLDOWN.add(mod)
+                    print(f"    [AI COOLDOWN] {mod} saltato per il resto della run (errori 503/rete ripetuti).")
+                time.sleep(1.5)
+                continue
+            elif "429" in err or "quota" in err.lower():
+                _MODELLI_IN_COOLDOWN.add(mod)
+                print(f"    [AI COOLDOWN] {mod} saltato per il resto della run (quota 429).")
+                time.sleep(2)
+                continue
+            else:
+                continue
+
+    return {"pertinente": False, "errore_api": True}
 
 
 # -------------------------------------------------------------
 # PULIZIA RIGOROSA LINK ESTERNI PER POST SOCIAL
 # -------------------------------------------------------------
 def rimuovi_link_esterni(testo):
-    """Rimuove qualsiasi URL (http, https, www, wa.me) per massimizzare la portata organica."""
     if not testo:
         return ""
     testo_pulito = re.sub(r'https?://\S+', '', testo)
@@ -519,10 +567,8 @@ def genera_immagine_social(prompt_immagine, titolo_box, etichetta_settore="EFFIC
     try:
         client = get_genai_client()
         prompt_completo = (
-            f"Generate an editorial corporate photograph (16:9 widescreen aspect ratio) for an Italian renewable energy "
-            f"and industrial energy efficiency company: {prompt_immagine}. "
-            f"Clean daylight industrial/commercial architectural photography, realistic lighting, high resolution, "
-            f"strictly no text, no words, no numbers, no logos, no watermarks."
+            f"Editorial corporate 16:9 photo for an Italian energy efficiency company: {prompt_immagine}. "
+            f"Daylight, realistic, high resolution, strictly no text, no logos, no watermarks."
         )
         response = client.models.generate_content(
             model="gemini-2.5-flash-image",
@@ -536,10 +582,10 @@ def genera_immagine_social(prompt_immagine, titolo_box, etichetta_settore="EFFIC
             for part in response.candidates[0].content.parts:
                 if part.inline_data and part.inline_data.data:
                     mime = part.inline_data.mime_type or "image/png"
-                    print("    [Immagine AI OK] Fotografia reale generata con gemini-2.5-flash-image.")
+                    print("    [Immagine AI OK] Fotografia generata.")
                     return part.inline_data.data, mime
     except Exception as e:
-        print(f"    [Immagine AI WARN] Uso card grafica EnerTekno di fallback ({e})")
+        print(f"    [Immagine AI WARN] Uso card grafica EnerTekno di fallback ({str(e)[:120]})")
 
     return genera_card_grafica_fallback(titolo_box, etichetta_settore), "image/png"
 
@@ -897,172 +943,80 @@ def analizza_pagina(url):
             s.extract()
 
         testo = " ".join(soup.stripped_strings)
-        return testo[:15000], allegati[:4]
+        return testo[:MAX_CARATTERI_GENERAZIONE], allegati[:4]
     except Exception:
         return "", []
 
 
 # -------------------------------------------------------------
-# VALUTAZIONE AI RIGOROSA + CIRCUIT BREAKER (404 / 429 / 503 / 504)
+# FASE 1: TRIAGE LEGGERO (POCHISSIMI TOKEN, NIENTE PDF)
 # -------------------------------------------------------------
-def valuta_documento_con_ai(titolo, fonte, testo, allegati):
+def valuta_rilevanza_veloce(titolo, fonte, testo):
+    estratto = testo[:MAX_CARATTERI_TRIAGE]
+    prompt = f"""Valuta pertinenza B2B per Enertekno (efficienza/transizione energetica, FV, agrivoltaico, FER X, BESS, pompe di calore, Conto Termico 2.0/3.0, Transizione 5.0, CER, diagnosi UNI CEI EN 16247, energivore/gasivore CSEA/ENEA, DL Bollette, sgravi/bandi/incentivi energia, norme CEI/UNI/GSE/ARERA).
+Escludi: premi, fiere, webinar, convegni, infrastrutture pubbliche (strade/ferrovie/porti/acquedotti), politica/cronaca generica.
+Score 1-100: 90-100 bandi nazionali/decreti GSE-ARERA-CSEA/caro bollette; 75-89 bandi regionali/BESS/diagnosi; 50-74 analisi tecniche utili; <50 marginale.
+Fonte: {fonte} | Titolo: {titolo}
+Testo: {estratto}
+Rispondi SOLO JSON: {{"pertinente": true/false, "punteggio_tendenza": 0-100}}"""
+    return _chiama_gemini_json([prompt], max_output_tokens=120, fase="TRIAGE")
+
+
+# -------------------------------------------------------------
+# FASE 2: GENERAZIONE COMPLETA (SOLO SUL VINCITORE #1)
+# -------------------------------------------------------------
+def genera_contenuti_completi(titolo, fonte, testo, allegati):
     pdf_bytes, nome_pdf = scarica_primo_pdf(allegati)
-    elenco_settori = "\n".join(f"  - {s}" for s in SETTORI_VERTICALI)
-    settore_suggerito_oggi = random.choice(SETTORI_VERTICALI)
+    settore_oggi = random.choice(SETTORI_VERTICALI)
+    elenco_settori = "; ".join(SETTORI_VERTICALI)
 
-    prompt = f"""
-    Sei il Direttore Tecnico e Commerciale di Enertekno ({NOME_EGE}, {CERTIFICAZIONE_EGE} — consulenza energetica, fotovoltaico, agrivoltaico, FER X, BESS, pompe di calore, Conto Termico, Transizione 5.0, diagnosi energetiche e pratiche imprese energivore/gasivore).
-    Il tuo obiettivo su Telegram, LinkedIn e Facebook è:
-1. Fornire schede tecniche e commerciali proprietarie, autorevoli e immediatamente azionabili (senza mai citare testate giornalistiche o blog come fonte).
-2. Attirare potenziali clienti (imprenditori, direttori di stabilimento, amministratori di condominio) e stimolare il confronto tecnico con Energy Manager, progettisti e installatori.
+    prompt = f"""Direttore Tecnico/Commerciale Enertekno ({NOME_EGE}, {CERTIFICAZIONE_EGE}).
+Produci schede white-label (MAI citare testate/blog terzi) e post social per clienti e tecnici.
+Fonte interna (non citare): {fonte}
+Titolo: {titolo}
+Allegati: {json.dumps(allegati)}
+Testo: {testo[:MAX_CARATTERI_GENERAZIONE]}
 
-    Fonte interna (solo per tua analisi, NON citarla nei testi): {fonte}
-    Titolo: {titolo}
-    Allegati: {json.dumps(allegati)}
-    Testo:
-    {testo}
+Settori Enertekno: {elenco_settori}.
+Regole Telegram:
+- Vietato "N/A", "Non applicabile" o campi vuoti. Ometti canali non pertinenti da "schede" (solo residenziale -> INSTALLATORI, PROFESSIONISTI; imprese/FV/BESS/FER X/CT/DL Bollette -> PMI, INSTALLATORI, PROFESSIONISTI; PA -> ENTI).
+- "tipo_scheda": "BANDO_INCENTIVO" (se bando/decreto/asta/scadenza) o "APPROFONDIMENTO_TECNICO" (se norma/analisi/mercato, valorizzando comunque impatto e azione).
+- Estrai numeri, %, kW/MWh e tempistiche. 3 hashtag pertinenti.
 
-    SETTORI VERTICALI DI RIFERIMENTO ENERTEKNO:
-{elenco_settori}
+Regole Social (ZERO link esterni):
+- Verticalizza sul settore pertinente oppure su: "{settore_oggi}".
+- linkedin_post (max 1150 car.): gancio economico/operativo, 3 bullet con numeri, domanda aperta finale, firma "Analisi a cura di {NOME_EGE} — Desk Tecnico EnerTekno | EGE UNI CEI 11339." + 4 hashtag.
+- facebook_post (max 950 car.): divulgativo tecnico, bullet concreti, domanda + invito a commentare o scrivere su WhatsApp {WHATSAPP_DISPLAY}.
+- image_prompt: max 25 parole in inglese, foto realistica coerente, senza testo/loghi.
 
-    CRITERI TASSATIVI DI AMMISSIONE (SE NON RIENTRA QUI, RISPONDI {{"pertinente": false}}):
-1. TEMI AMMESSI:
-  - Efficienza energetica (inclusa efficienza energetica nei processi produttivi / industriali).
-  - Transizione energetica (Transizione 5.0, CER / Comunità Energetiche Rinnovabili, autoconsumo diffuso).
-  - FER X (decreto FER X transitorio e definitivo, aste GSE, tariffe incentivanti per fotovoltaico, agrivoltaico e rinnovabili).
-  - BESS (sistemi di accumulo elettrochimico / batterie).
-  - Fotovoltaico, Agrivoltaico e Pompe di calore.
-  - Conto Termico (2.0 / 3.0) e relative procedure/adempimenti GSE.
-  - Imprese Energivore / Gasivore (elenchi CSEA, condizionalità green D.M. 256/2024, Diagnosi Energetiche D.Lgs. 102/2014 / UNI CEI EN 16247 / ENEA).
-  - DL Bollette, caro energia, sgravi oneri di sistema, bandi, incentivi, interpelli fiscali e normative tecniche di riferimento (CEI, UNI, GSE, ENEA, ARERA, CSEA).
-  - Legge di Bilancio / Manovra: SOLO nella parte dedicata agli aiuti/detrazioni/incentivi alle imprese e ai cittadini/famiglie in materia di efficienza energetica, transizione energetica, pompe di calore, fotovoltaico, BESS.
-2. ESCLUSIONE ASSOLUTA (pertinente: false):
-  - Premi, concorsi a premi, giurie, convegni, webinar, fiere, tavole rotonde o eventi promozionali privi di incentivi/bandi o regole operative.
-  - Infrastrutture pubbliche (strade, ponti, ferrovie, porti, aeroporti, dighe, acquedotti, trasporto pubblico, lavori stradali).
-  - Notizie politiche generiche, cronaca, geopolitica o temi ambientali privi di risvolti impiantistici, normativi o agevolativi.
+Restituisci SOLO JSON con questa struttura (includendo in "schede" solo i canali pertinenti):
+{{
+  "pertinente": true,
+  "tipo_scheda": "BANDO_INCENTIVO"|"APPROFONDIMENTO_TECNICO",
+  "categoria": "ANTICIPAZIONE_MANOVRA"|"INCENTIVO_IMPRESE"|"INCENTIVO_PRIVATI_FAMIGLIE"|"PROCEDURA_CONTO_TERMICO_NORMATIVA",
+  "settori_coinvolti": "...",
+  "settore_badge": "max 28 caratteri",
+  "titolo_efficace": "TITOLO MAIUSCOLO OPERATIVO",
+  "hashtag_telegram": ["#EnerTekno", "#Tema1", "#Tema2"],
+  "image_prompt": "...",
+  "linkedin_post": "...",
+  "facebook_post": "...",
+  "schede": {{
+    "PMI": {{"settori_target":"","sintesi_vantaggio":"","esempio_rientro":"","chi_accede_in_chiaro":"","come_funziona_sportello":"","cosa_fare_ora":""}},
+    "INSTALLATORI": {{"opportunita_cantieri":"","procedure_adempimenti_ct":"","leva_consulenza":"","scadenza":""}},
+    "PROFESSIONISTI": {{"quadro_normativo":"","perizie_asseverazioni":"","cumulo_incentivi":"","scadenza":""}},
+    "ENTI": {{"opportunita_pa":"","azione_rup":"","scadenza":""}}
+  }},
+  "documenti_utili": [{{"nome":"","url":"https://..."}}]
+}}"""
 
-    PUNTEGGIO DI TENDENZA E URGENZA B2B (`punteggio_tendenza` da 1 a 100):
-    Assegna un punteggio intero da 1 a 100 in base all'attrattività e attualità della notizia per un post LinkedIn/Facebook oggi:
-- 90–100: Apertura/chiusura imminente di bandi nazionali ad alta dotazione (es. Conto Termico 3.0, Transizione 5.0, FER X, Agrisolare), nuovi decreti/circolari GSE-ARERA-CSEA appena pubblicati o variazioni forti sui costi energia/bollette imprese.
-- 75–89: Bandi regionali/camerali attivi con fondo perduto rilevante, chiarimenti operativi su diagnosi energetiche, BESS industriale o sgravi energivori.
-- 50–74: Approfondimenti tecnici, dati di mercato o aggiornamenti normativi di medio interesse senza scadenza immediata.
-- Sotto 50: Notizie marginali o poco rilevanti per i decisori aziendali.
-
-    REGOLE FONDAMENTALI PER LE SCHEDE TELEGRAM (ANTI-N/A E WHITE-LABEL):
-1. DIVIETO ASSOLUTO DI "N/A" O CAMPI VUOTI:
-  - Non scrivere MAI "N/A", "Non applicabile", "Non disponibile" o simili.
-  - Se un canale non è destinatario pertinente dell'articolo (ad esempio: articolo solo per residenziale/condomini -> NON riguarda le PMI), **OMETTI COMPLETAMENTE** la chiave `"PMI"` dall'oggetto `"schede"`.
-  - Smistamento canali:
-    - Solo PRIVATI / CONDOMINI / RESIDENZIALE: includi SOLO `"INSTALLATORI"` e `"PROFESSIONISTI"`.
-    - IMPRESE / INDUSTRIA / ENERGIVORE / FER X / DL BOLLETTE / CONTO TERMICO: includi `"PMI"`, `"INSTALLATORI"`, `"PROFESSIONISTI"`.
-    - Specificatamente per PUBBLICA AMMINISTRAZIONE (edifici pubblici): includi `"ENTI"`.
-2. DISTINZIONE TRA BANDO E NOTA TECNICA (`tipo_scheda`):
-  - Se l'articolo riguarda un **bando, incentivo, decreto attuativo, asta GSE o scadenza fiscale/normativa** con requisiti e termini: imposta `"tipo_scheda": "BANDO_INCENTIVO"`.
-  - Se l'articolo è un **approfondimento tecnico, norma CEI/UNI, indagine sui consumi o analisi di mercato/prezzi energia** senza sportello/scadenza: imposta `"tipo_scheda": "APPROFONDIMENTO_TECNICO"`. In questo caso valorizza comunque tutti i campi della scheda in chiave consulenziale (cosa emerge dai dati, impatto sugli impianti/bollette, azione tecnica consigliata da Enertekno), senza mai lasciare campi vuoti.
-3. STILE E HASHTAG:
-  - Tono diretto da Desk Tecnico EnerTekno. Estrai sempre numeri concreti, percentuali, soglie kW/MWh e tempistiche.
-  - Genera 3 hashtag pertinenti al tema reale (es. `["#EnerTekno", "#FERX", "#FotovoltaicoIndustriale"]` oppure `["#EnerTekno", "#PompeDiCalore", "#EfficienzaTermica"]`).
-
-    REGOLE PER I POST SOCIAL (LINKEDIN & FACEBOOK):
-- VERTICALIZZAZIONE SU UN SINGOLO SETTORE:
-  - Se la notizia riguarda già un settore preciso (es. Agroalimentare, Plastica, Logistica, Hotel, Condomini), verticalizza su quel comparto.
-  - Se la notizia è trasversale (es. Conto Termico, FER X, BESS, DL Bollette, CER), cala l'applicazione pratica esclusivamente su: "{settore_suggerito_oggi}", citando macchinari e criticità energetiche reali di quel settore.
-- LINKEDIN_POST (max 1.150 caratteri): Gancio forte sull'impatto economico/operativo, 3 punti elenco con numeri e dettagli tecnici (profili di carico, cumulabilità, requisiti GSE/ENEA), ZERO link esterni, domanda aperta finale rivolta sia a imprenditori sia a Energy Manager/tecnici, chiudi con la firma breve *"Analisi a cura di {NOME_EGE} — Desk Tecnico EnerTekno | EGE UNI CEI 11339."* seguita da 4 hashtag pertinenti.
-- FACEBOOK_POST (max 950 caratteri): Post divulgativo ad alto valore tecnico, punti elenco concreti, ZERO link esterni, domanda diretta + invito a commentare o scrivere su WhatsApp al {WHATSAPP_DISPLAY}.
-- IMAGE_PROMPT: Descrizione fotografica in inglese (max 25 parole) coerente con il settore scelto, senza testo o loghi.
-
-    Compila il JSON restituendo in `"schede"` ESCLUSIVAMENTE i canali realmente pertinenti:
-    {{
-      "pertinente": true,
-      "punteggio_tendenza": 85,
-      "tipo_scheda": "BANDO_INCENTIVO" oppure "APPROFONDIMENTO_TECNICO",
-      "categoria": "ANTICIPAZIONE_MANOVRA" oppure "INCENTIVO_IMPRESE" oppure "INCENTIVO_PRIVATI_FAMIGLIE" oppure "PROCEDURA_CONTO_TERMICO_NORMATIVA",
-      "settori_coinvolti": "Settore specifico",
-      "settore_badge": "Etichetta breve max 28 caratteri per la grafica",
-      "titolo_efficace": "TITOLO BREVE IN MAIUSCOLO CHIARO E OPERATIVO",
-      "hashtag_telegram": ["#EnerTekno", "#Tema1", "#Tema2"],
-      "image_prompt": "Descrizione fotografica in inglese",
-      "linkedin_post": "Testo completo post LinkedIn senza link",
-      "facebook_post": "Testo completo post Facebook senza link",
-      "schede": {{
-        "PMI": {{
-          "settori_target": "Settore e lavorazioni coinvolte",
-          "sintesi_vantaggio": "Cosa prevede la misura o cosa emerge dall'analisi tecnica (con numeri)",
-          "esempio_rientro": "Impatto economico stimato, risparmio in bolletta o ROI impiantistico",
-          "chi_accede_in_chiaro": "Destinatari o tipologia di impianti/aziende interessate",
-          "come_funziona_sportello": "Iter operativo, regole GSE/ENEA o tempistiche di riferimento",
-          "cosa_fare_ora": "Azione pratica consigliata subito dal Desk Enertekno"
-        }},
-        "INSTALLATORI": {{
-          "opportunita_cantieri": "Tecnologie coinvolte (Pompe di calore, Fotovoltaico, BESS, recupero termico) e tipologia clienti",
-          "procedure_adempimenti_ct": "Dettaglio pratico su procedure, vincoli tecnici, norme CEI/UNI o adempimenti GSE/ENEA",
-          "leva_consulenza": "Come sfruttare questa leva commerciale e affidare la pratica al Desk Tecnico Enertekno",
-          "scadenza": "Tempistiche operative o finestra di intervento"
-        }},
-        "PROFESSIONISTI": {{
-          "quadro_normativo": "Riferimenti normativi e tecnici (Decreti, Regole GSE, Delibere ARERA, CSEA, Norme CEI/UNI)",
-          "perizie_asseverazioni": "Requisiti di diagnosi energetica, APE, profili di carico o asseverazioni",
-          "cumulo_incentivi": "Regole di cumulabilità, compatibilità o vincoli progettuali",
-          "scadenza": "Scadenze o entrata in vigore"
-        }},
-        "ENTI": {{
-          "opportunita_pa": "Misura o indicazione tecnica per edifici pubblici",
-          "azione_rup": "Adempimenti per l'Ufficio Tecnico e RUP",
-          "scadenza": "Scadenza o tempistiche"
-        }}
-      }},
-      "documenti_utili": [{{"nome": "Nome file ufficiale", "url": "https://..."}}]
-    }}
-    """
-
-    client = get_genai_client()
-
-    parti_contenuto = []
+    parti = []
     if pdf_bytes:
-        parti_contenuto.append(types.Part.from_bytes(data=pdf_bytes, mime_type="application/pdf"))
-        prompt += f"\n[Nota: analizza con priorità i requisiti tecnici del PDF '{nome_pdf}']"
-    parti_contenuto.append(prompt)
+        parti.append(types.Part.from_bytes(data=pdf_bytes, mime_type="application/pdf"))
+        prompt += f"\n[Priorità ai requisiti del PDF '{nome_pdf}']"
+    parti.append(prompt)
 
-    modelli_attivi = [m for m in MODELLI_DISPONIBILI if m not in _MODELLI_IN_COOLDOWN]
-    if not modelli_attivi:
-        _MODELLI_IN_COOLDOWN.clear()
-        modelli_attivi = MODELLI_DISPONIBILI
-
-    for mod in modelli_attivi:
-        try:
-            print(f"    [AI] Valutazione verticale con {mod}...")
-            response = client.models.generate_content(
-                model=mod,
-                contents=parti_contenuto,
-                config=types.GenerateContentConfig(response_mime_type="application/json"),
-            )
-            raw_text = response.text.strip()
-            _ERRORI_CONSECUTIVI_MODELLO[mod] = 0
-            time.sleep(1.5)
-            return json.loads(raw_text)
-        except Exception as e:
-            err = str(e)
-            print(f"    [AI ERRORE {mod}] {err[:180]}")
-            if "404" in err or "NOT_FOUND" in err:
-                _MODELLI_IN_COOLDOWN.add(mod)
-                print(f"    [AI COOLDOWN] {mod} rimosso per il resto della run (404 NOT_FOUND).")
-                continue
-            elif any(x in err for x in ("503", "UNAVAILABLE", "disconnected", "Timeout", "timeout", "504", "DEADLINE_EXCEEDED")):
-                _ERRORI_CONSECUTIVI_MODELLO[mod] = _ERRORI_CONSECUTIVI_MODELLO.get(mod, 0) + 1
-                if _ERRORI_CONSECUTIVI_MODELLO[mod] >= 3:
-                    _MODELLI_IN_COOLDOWN.add(mod)
-                    print(f"    [AI COOLDOWN] {mod} saltato per il resto della run (errori 503/rete ripetuti).")
-                time.sleep(2)
-                continue
-            elif "429" in err or "quota" in err.lower():
-                _MODELLI_IN_COOLDOWN.add(mod)
-                print(f"    [AI COOLDOWN] {mod} saltato per il resto della run (quota 429).")
-                time.sleep(2)
-                continue
-            else:
-                continue
-
-    return {"pertinente": False, "errore_api": True}
+    return _chiama_gemini_json(parti, max_output_tokens=2500, fase="GENERAZIONE")
 
 
 # -------------------------------------------------------------
@@ -1893,7 +1847,7 @@ def verifica_e_pubblica_alert_energivore():
 
 
 # -------------------------------------------------------------
-# AVVIO OPERATIVO CONTROLLATO E VELOCIZZATO
+# AVVIO OPERATIVO IN 2 FASI (MASSIMO RISPARMIO TOKEN)
 # -------------------------------------------------------------
 def avvia_agente():
     t_start = time.time()
@@ -1905,16 +1859,12 @@ def avvia_agente():
         return
 
     init_db()
-
-    # 1. Comandi diretti Telegram
     elabora_comandi_telegram_in_arrivo()
 
-    # 2. Priorità assoluta ai post manuali
     if gestisci_post_manuale_del_giorno():
         print("\n✅ Post manuale pubblicato con successo (1 solo post). News automatiche social saltate per oggi.")
         return
 
-    # 3. Controllo tetto giornaliero Telegram
     inviate_oggi = notifiche_inviate_oggi()
     social_li_oggi = post_social_pubblicati_oggi("linkedin")
     print(f"Notifiche Telegram oggi: {inviate_oggi}/{MAX_NOTIFICHE_GIORNALIERE} | Post LinkedIn oggi: {social_li_oggi}/{MAX_POST_SOCIAL_GIORNALIERI}")
@@ -1923,16 +1873,13 @@ def avvia_agente():
         print("🛑 Raggiunto il limite massimo giornaliero di 3 notifiche. Nessun altro invio oggi.")
         return
 
-    # 4. Alert scadenze energivore/diagnosi (-3 mesi)
     if verifica_e_pubblica_alert_energivore():
         print("\n✅ Pubblicato alert scadenza energivore con preavviso a 3 mesi (1 solo post).")
         return
 
-    # 5. Scansione parallela fonti
     voci = estrai_novita_fonti()
     print(f"Scansione completata in {time.time() - t_start:.1f}s: {len(voci)} elementi candidati.")
 
-    # Pre-filtro istantaneo sui non ancora visti ed esclusioni nel solo titolo
     da_scaricare = []
     for idx, voce in enumerate(voci, start=1):
         id_elemento = voce["id"]
@@ -1940,8 +1887,7 @@ def avvia_agente():
             continue
         esclusa_titolo = verifica_esclusione_titolo(voce["titolo"])
         if esclusa_titolo:
-            titolo_s = voce["titolo"][:45].strip()
-            print(f"[{idx:02d}/{len(voci)}] [SCARTATO FUORI TARGET] (titolo: '{esclusa_titolo}') {titolo_s}...")
+            print(f"[{idx:02d}/{len(voci)}] [SCARTATO FUORI TARGET] (titolo: '{esclusa_titolo}') {voce['titolo'][:45].strip()}...")
             registra_elemento(id_elemento, tipologia='scartato')
             continue
         da_scaricare.append((idx, voce))
@@ -1954,11 +1900,12 @@ def avvia_agente():
             idx, voce = fut_map[fut]
             pagine_scaricate[idx] = (voce, fut.result())
 
-    chiamate_ai_effettuate = 0
+    # FASE 1: Triage leggero (nessun PDF, max 2.500 caratteri, max 120 token output)
+    triage_effettuati = 0
     candidati_pertinenti = []
 
     for idx in sorted(pagine_scaricate.keys()):
-        if chiamate_ai_effettuate >= MAX_CHIAMATE_AI:
+        if triage_effettuati >= MAX_CANDIDATI_TRIAGE:
             break
 
         voce, (testo, allegati) = pagine_scaricate[idx]
@@ -1975,39 +1922,49 @@ def avvia_agente():
             registra_elemento(id_elemento, tipologia='scartato')
             continue
 
-        print(f"\n[{idx:02d}/{len(voci)}] >>> [ANALISI AI VERTICALE] {titolo_sintetico}...")
-        chiamate_ai_effettuate += 1
-        valutazione = valuta_documento_con_ai(voce["titolo"], voce["fonte"], testo, allegati)
+        print(f"[{idx:02d}/{len(voci)}] >>> [TRIAGE LEGGERO] {titolo_sintetico}...")
+        triage_effettuati += 1
+        esito = valuta_rilevanza_veloce(voce["titolo"], voce["fonte"], testo)
 
-        if valutazione.get("pertinente") and valutazione.get("schede"):
-            score = int(valutazione.get("punteggio_tendenza", 50))
-            print(f"  -> Candidato valido | Punteggio tendenza: {score}/100 | Titolo: {valutazione.get('titolo_efficace')}")
+        if esito.get("errore_api"):
+            print("  -> [AI SKIP] Errore temporaneo API: articolo NON salvato in storico.db.")
+        elif esito.get("pertinente"):
+            score = int(esito.get("punteggio_tendenza", 50))
+            print(f"  -> Pertinente | Score: {score}/100")
             candidati_pertinenti.append({
                 "score": score,
                 "voce": voce,
-                "valutazione": valutazione
+                "testo": testo,
+                "allegati": allegati
             })
-        elif valutazione.get("errore_api"):
-            print("  -> [AI SKIP] Errore temporaneo API (503/429): articolo NON salvato in storico.db, verrà riprovato.")
         else:
-            print("  -> Scartato dall'AI (non strettamente in target).")
+            print("  -> Scartato al triage (non strettamente in target).")
             registra_elemento(id_elemento, tipologia='non_pertinente')
 
     if not candidati_pertinenti:
         print(f"\n✅ Nessuna novità rilevante in questa fascia oraria (durata: {time.time() - t_start:.1f}s): nessun messaggio inviato.")
         return
 
+    # Ordina e passa alla FASE 2 SOLO il candidato migliore (1 chiamata pesante al posto di 15–20)
     candidati_pertinenti.sort(key=lambda x: x["score"], reverse=True)
     migliore = candidati_pertinenti[0]
     voce = migliore["voce"]
-    valutazione = migliore["valutazione"]
 
-    print(f"\n🏆 [SELEZIONATO IL PIÙ IN TENDENZA ({migliore['score']}/100) su {len(candidati_pertinenti)} validi]: {valutazione.get('titolo_efficace')}")
+    print(f"\n🏆 [VINCITORE TRIAGE ({migliore['score']}/100) su {len(candidati_pertinenti)} validi] Avvio Fase 2 (generazione completa + PDF)...")
+    valutazione = genera_contenuti_completi(voce["titolo"], voce["fonte"], migliore["testo"], migliore["allegati"])
+
+    if not valutazione.get("pertinente") or not valutazione.get("schede"):
+        if valutazione.get("errore_api"):
+            print("  -> [ERRORE API Fase 2] Articolo non registrato, verrà ritentato al prossimo run.")
+        else:
+            print("  -> Scartato in Fase 2 dopo lettura approfondita.")
+            registra_elemento(voce["id"], tipologia='non_pertinente')
+        return
 
     destinatari = list(valutazione["schede"].keys())
     settori_rilevati = valutazione.get("settori_coinvolti", "Industria & Terziario")
-    print(f"  -> Tipo scheda: {valutazione.get('tipo_scheda')} | Settori: {settori_rilevati}")
-    print(f"  -> Destinatari candidati: {destinatari}")
+    print(f"  -> Titolo: {valutazione.get('titolo_efficace')}")
+    print(f"  -> Tipo scheda: {valutazione.get('tipo_scheda')} | Settori: {settori_rilevati} | Destinatari: {destinatari}")
 
     inoltra_a_canali(valutazione, voce["link"])
     salva_guida_tecnica_geo(valutazione)
