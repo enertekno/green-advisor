@@ -8,6 +8,10 @@ on:
     - cron: '30 16 * * 1-5'
   workflow_dispatch:
 
+concurrency:
+  group: enertekno-orario
+  cancel-in-progress: false
+
 permissions:
   contents: write
 
@@ -42,8 +46,8 @@ jobs:
           ORA=$(date -u +%H)
           SALTA_SOCIAL="false"
 
-          # 1. Controlla se la data è presente in skip_social.txt (opzionale, per blocchi manuali)
-          if [ -f "skip_social.txt" ] && grep -Fxq "$OGGI" skip_social.txt; then
+          # 1. Controlla se la data è presente in skip_social.txt (root o .github/workflows)
+          if ([ -f "skip_social.txt" ] && grep -Fxq "$OGGI" skip_social.txt) || ([ -f ".github/workflows/skip_social.txt" ] && grep -Fxq "$OGGI" .github/workflows/skip_social.txt); then
             echo "Data $OGGI trovata in skip_social.txt. Salto pubblicazione social."
             SALTA_SOCIAL="true"
           fi
@@ -97,4 +101,10 @@ jobs:
           git config --local user.email "github-actions[bot]@users.noreply.github.com"
           git config --local user.name "github-actions[bot]"
           git add .
-          git diff --quiet && git diff --staged --quiet || (git commit -m "Aggiornamento storico, guide tecniche GEO e post" && git push)
+          if ! git diff --staged --quiet; then
+            git commit -m "Aggiornamento storico, guide tecniche GEO e post"
+            git pull --rebase origin main
+            git push origin main
+          else
+            echo "Nessuna modifica da salvare."
+          fi
