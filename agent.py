@@ -61,9 +61,9 @@ WP_USER = (os.getenv("WP_USER") or "").strip()
 WP_APP_PASSWORD = (os.getenv("WP_APP_PASSWORD") or "").strip()
 
 MODELLI_DISPONIBILI = [
-    "gemini-3.8-flash",
     "gemini-2.5-flash",
-    "gemini-2.5-flash-lite"
+    "gemini-3.5-flash-lite",
+    "gemini-3.8-flash"
 ]
 
 MAX_NOTIFICHE_GIORNALIERE = 3     # Max 3 schede Telegram al giorno
@@ -85,7 +85,7 @@ SOCIAL_PUBBLICATO_IN_QUESTA_SESSIONE = {
     "facebook": False
 }
 
-# Stato runtime per evitare di perdere minuti su modelli in 503/down
+# Stato runtime per evitare di perdere minuti su modelli in 503/404/down
 _GENAI_CLIENT = None
 _ERRORI_CONSECUTIVI_MODELLO = {}
 _MODELLI_IN_COOLDOWN = set()
@@ -182,9 +182,6 @@ PAROLE_ESCLUSIONE = [
     "tavola rotonda", "fiera", "fiere", "cerimonia", "premiazione"
 ]
 
-REGEX_CORE = [re.compile(r'\b' + re.escape(k), re.IGNORECASE) for k in PAROLE_CORE_ENERGIA]
-REGEX_CONTESTO = [re.compile(r'\b' + re.escape(k), re.IGNORECASE) for k in PAROLE_CONTESTO_NORMATIVO]
-# Per "cer", "dl", "dm", "ddl", "premio", "premi", "fiera" evita match parziali dentro altre parole
 _ESATTE = {"cer", "dl", "dm", "ddl", "premio", "premi", "fiera", "fiere", "bess", "ferx", "asta", "aste"}
 REGEX_CORE = [
     re.compile(r'\b' + re.escape(k) + (r'\b' if k in _ESATTE else ''), re.IGNORECASE)
@@ -906,7 +903,7 @@ def analizza_pagina(url):
 
 
 # -------------------------------------------------------------
-# VALUTAZIONE AI RIGOROSA + CIRCUIT BREAKER ANTI-503
+# VALUTAZIONE AI RIGOROSA + CIRCUIT BREAKER (404 / 429 / 503 / 504)
 # -------------------------------------------------------------
 def valuta_documento_con_ai(titolo, fonte, testo, allegati):
     pdf_bytes, nome_pdf = scarica_primo_pdf(allegati)
@@ -1028,7 +1025,6 @@ def valuta_documento_con_ai(titolo, fonte, testo, allegati):
 
     modelli_attivi = [m for m in MODELLI_DISPONIBILI if m not in _MODELLI_IN_COOLDOWN]
     if not modelli_attivi:
-        # Se tutti in cooldown, resetta per un ultimo tentativo
         _MODELLI_IN_COOLDOWN.clear()
         modelli_attivi = MODELLI_DISPONIBILI
 
@@ -1047,12 +1043,16 @@ def valuta_documento_con_ai(titolo, fonte, testo, allegati):
         except Exception as e:
             err = str(e)
             print(f"    [AI ERRORE {mod}] {err[:180]}")
-            if any(x in err for x in ("503", "UNAVAILABLE", "disconnected", "Timeout", "timeout")):
+            if "404" in err or "NOT_FOUND" in err:
+                _MODELLI_IN_COOLDOWN.add(mod)
+                print(f"    [AI COOLDOWN] {mod} rimosso per il resto della run (404 NOT_FOUND).")
+                continue
+            elif any(x in err for x in ("503", "UNAVAILABLE", "disconnected", "Timeout", "timeout", "504", "DEADLINE_EXCEEDED")):
                 _ERRORI_CONSECUTIVI_MODELLO[mod] = _ERRORI_CONSECUTIVI_MODELLO.get(mod, 0) + 1
-                if _ERRORI_CONSECUTIVI_MODELLO[mod] >= 2:
+                if _ERRORI_CONSECUTIVI_MODELLO[mod] >= 3:
                     _MODELLI_IN_COOLDOWN.add(mod)
                     print(f"    [AI COOLDOWN] {mod} saltato per il resto della run (errori 503/rete ripetuti).")
-                time.sleep(1.5)
+                time.sleep(2)
                 continue
             elif "429" in err or "quota" in err.lower():
                 _MODELLI_IN_COOLDOWN.add(mod)
