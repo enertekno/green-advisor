@@ -7,6 +7,7 @@ import shutil
 import sqlite3
 import random
 import textwrap
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import requests
 import feedparser
 from bs4 import BeautifulSoup
@@ -68,15 +69,27 @@ MODELLI_DISPONIBILI = [
 MAX_NOTIFICHE_GIORNALIERE = 3     # Max 3 schede Telegram al giorno
 MAX_POST_SOCIAL_GIORNALIERI = 1   # Max 1 post al giorno su LinkedIn e Facebook
 MAX_POST_LINKEDIN_SETTIMANA = 4   # Max 4 post a settimana su LinkedIn
+MAX_CHIAMATE_AI = 20
+MAX_WORKERS_RETE = 8
 
 CARTELLA_POST_MANUALI = "manual_posts"
 CARTELLA_POST_PUBBLICATI = "published"
+
+HEADERS_HTTP = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+}
 
 # Blocco rigido di sessione: impedisce in ogni caso più di 1 post per esecuzione
 SOCIAL_PUBBLICATO_IN_QUESTA_SESSIONE = {
     "linkedin": False,
     "facebook": False
 }
+
+# Stato runtime per evitare di perdere minuti su modelli in 503/down
+_GENAI_CLIENT = None
+_ERRORI_CONSECUTIVI_MODELLO = {}
+_MODELLI_IN_COOLDOWN = set()
+_CACHE_IDS_NOTIFICATI = set()
 
 # -------------------------------------------------------------
 # SETTORI TARGET VERTICALI ENERTEKNO
@@ -132,7 +145,7 @@ SCADENZE_ENERGIVORE = [
 ]
 
 # -------------------------------------------------------------
-# PRE-FILTRI TEMATICI AMPLIATI (FER X, CER, DL BOLLETTE, BESS)
+# PRE-FILTRI TEMATICI (CON REGEX PER EVITARE FALSI POSITIVI)
 # -------------------------------------------------------------
 PAROLE_CORE_ENERGIA = [
     "efficienza energetica", "transizione energetica", "bess",
@@ -150,7 +163,7 @@ PAROLE_CORE_ENERGIA = [
 PAROLE_CONTESTO_NORMATIVO = [
     "bando", "incentiv", "fondo perduto", "credito d'imposta", "pnrr",
     "agevolaz", "contribut", "finanziament", "avviso", "decreto",
-    "dl ", "d.l.", "dm ", "d.m.", "ddl", "legge di bilancio", "manovra",
+    "dl", "d.l.", "dm", "d.m.", "ddl", "legge di bilancio", "manovra",
     "voucher", "cciaa", "camera di commercio", "circolare", "regole",
     "portaltermico", "gse", "enea", "arera", "csea", "norma", "delibera",
     "dgr", "scadenza", "investiment", "risparmio", "impiant", "mercato",
@@ -167,6 +180,23 @@ PAROLE_ESCLUSIONE = [
     "borse di studio", "concorso pubblico", "assunzione", "graduatoria personale",
     "premio", "premi", "giuria", "convegno", "convegni", "webinar",
     "tavola rotonda", "fiera", "fiere", "cerimonia", "premiazione"
+]
+
+REGEX_CORE = [re.compile(r'\b' + re.escape(k), re.IGNORECASE) for k in PAROLE_CORE_ENERGIA]
+REGEX_CONTESTO = [re.compile(r'\b' + re.escape(k), re.IGNORECASE) for k in PAROLE_CONTESTO_NORMATIVO]
+# Per "cer", "dl", "dm", "ddl", "premio", "premi", "fiera" evita match parziali dentro altre parole
+_ESATTE = {"cer", "dl", "dm", "ddl", "premio", "premi", "fiera", "fiere", "bess", "ferx", "asta", "aste"}
+REGEX_CORE = [
+    re.compile(r'\b' + re.escape(k) + (r'\b' if k in _ESATTE else ''), re.IGNORECASE)
+    for k in PAROLE_CORE_ENERGIA
+]
+REGEX_CONTESTO = [
+    re.compile(r'\b' + re.escape(k) + (r'\b' if k in _ESATTE else ''), re.IGNORECASE)
+    for k in PAROLE_CONTESTO_NORMATIVO
+]
+REGEX_ESCLUSIONE = [
+    re.compile(r'\b' + re.escape(k) + (r'\b' if k in _ESATTE else ''), re.IGNORECASE)
+    for k in PAROLE_ESCLUSIONE
 ]
 
 # -------------------------------------------------------------
@@ -192,6 +222,19 @@ GUIDE_CONTO_TERMICO_INSTALLATORI = [
         "gancio_consulenza": "Evita sospensioni o rigetti sul Portaltermico: affidati al Desk Tecnico Enertekno per il controllo documentale prima dell'avvio cantiere."
     }
 ]
+
+
+# -------------------------------------------------------------
+# CLIENT GEMINI CONDIVISO (CON TIMEOUT)
+# -------------------------------------------------------------
+def get_genai_client():
+    global _GENAI_CLIENT
+    if _GENAI_CLIENT is None:
+        _GENAI_CLIENT = genai.Client(
+            api_key=GEMINI_API_KEY,
+            http_options=types.HttpOptions(timeout=35000)  # 35s max per chiamata
+        )
+    return _GENAI_CLIENT
 
 
 # -------------------------------------------------------------
@@ -252,7 +295,7 @@ def formatta_hashtag(lista_tag, fallback="#EnerTekno #EfficienzaEnergetica"):
 
 
 # -------------------------------------------------------------
-# DATABASE E GESTIONE SCHEMA AUTOMATICA
+# DATABASE E GESTIONE SCHEMA + CACHE IN MEMORIA
 # -------------------------------------------------------------
 def normalizza_url(url):
     parsed = urlparse(url)
@@ -260,6 +303,7 @@ def normalizza_url(url):
 
 
 def init_db():
+    global _CACHE_IDS_NOTIFICATI
     conn = sqlite3.connect("storico.db")
     c = conn.cursor()
     c.execute("""
@@ -296,18 +340,15 @@ def init_db():
             data_inserimento TEXT
         )
     """)
+    c.execute("SELECT id FROM elementi_notificati")
+    _CACHE_IDS_NOTIFICATI = {row[0] for row in c.fetchall()}
     conn.commit()
     conn.close()
 
 
 def elemento_gia_notificato(identificativo):
     identificativo_norm = normalizza_url(identificativo) if identificativo.startswith('http') else identificativo
-    conn = sqlite3.connect("storico.db")
-    c = conn.cursor()
-    c.execute("SELECT id FROM elementi_notificati WHERE id = ?", (identificativo_norm,))
-    trovato = c.fetchone() is not None
-    conn.close()
-    return trovato
+    return identificativo_norm in _CACHE_IDS_NOTIFICATI
 
 
 def registra_elemento(identificativo, tipologia='bando'):
@@ -321,6 +362,7 @@ def registra_elemento(identificativo, tipologia='bando'):
     )
     conn.commit()
     conn.close()
+    _CACHE_IDS_NOTIFICATI.add(identificativo_norm)
 
 
 def notifiche_inviate_oggi():
@@ -431,7 +473,6 @@ def scrivi_stato_bot(chiave, valore):
 # -------------------------------------------------------------
 def genera_card_grafica_fallback(titolo_box, etichetta_settore="EFFICIENZA & TRANSIZIONE"):
     w, h = 1200, 675
-    # Sfondo blu petrolio istituzionale EnerTekno (#062834 -> #0B3B4B)
     img = Image.new("RGB", (w, h), color=(6, 40, 52))
     draw = ImageDraw.Draw(img)
 
@@ -441,7 +482,6 @@ def genera_card_grafica_fallback(titolo_box, etichetta_settore="EFFICIENZA & TRA
         b = int(50 + (y / h) * 28)
         draw.line([(0, y), (w, y)], fill=(r, g, b))
 
-    # Barra laterale verde acqua EnerTekno (#10E3B2)
     draw.rectangle([0, 0, 24, h], fill=(16, 227, 178))
 
     badge_text = f"ENERTEKNO • {etichetta_settore.upper()}"[:48]
@@ -480,7 +520,7 @@ def genera_card_grafica_fallback(titolo_box, etichetta_settore="EFFICIENZA & TRA
 
 def genera_immagine_social(prompt_immagine, titolo_box, etichetta_settore="EFFICIENZA ENERGETICA"):
     try:
-        client = genai.Client(api_key=GEMINI_API_KEY)
+        client = get_genai_client()
         prompt_completo = (
             f"Generate an editorial corporate photograph (16:9 widescreen aspect ratio) for an Italian renewable energy "
             f"and industrial energy efficiency company: {prompt_immagine}. "
@@ -601,10 +641,10 @@ def elabora_comandi_telegram_in_arrivo():
         return
 
     last_update_id = int(leggi_stato_bot("last_telegram_update_id", "0"))
-    url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/getUpdates?offset={last_update_id + 1}&timeout=5"
+    url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/getUpdates?offset={last_update_id + 1}&timeout=3"
 
     try:
-        r = requests.get(url, timeout=10)
+        r = requests.get(url, timeout=8)
         if r.status_code != 200:
             return
         aggiornamenti = r.json().get("result", [])
@@ -676,29 +716,95 @@ def elabora_comandi_telegram_in_arrivo():
 
 
 # -------------------------------------------------------------
-# PRE-FILTRO LOCALE AMPLIATO
+# PRE-FILTRO LOCALE CON MOTIVO ESPLICITO
 # -------------------------------------------------------------
+def verifica_esclusione_titolo(titolo):
+    for rx in REGEX_ESCLUSIONE:
+        m = rx.search(titolo)
+        if m:
+            return m.group(0)
+    return None
+
+
 def ha_attinenza_stretta(titolo, testo):
-    contenuto = (titolo + " " + testo).lower()
+    esclusa = verifica_esclusione_titolo(titolo)
+    if esclusa:
+        return False, f"esclusa nel titolo: '{esclusa}'"
 
-    if any(esclusa in contenuto for esclusa in PAROLE_ESCLUSIONE):
-        return False
+    contenuto = titolo + " " + testo
+    if not any(rx.search(contenuto) for rx in REGEX_CORE):
+        return False, "nessuna keyword core energia"
 
-    ha_tema_core = any(core in contenuto for core in PAROLE_CORE_ENERGIA)
-    if not ha_tema_core:
-        return False
+    if not any(rx.search(contenuto) for rx in REGEX_CONTESTO):
+        return False, "nessun contesto normativo/incentivo"
 
-    ha_contesto = any(ctx in contenuto for ctx in PAROLE_CONTESTO_NORMATIVO)
-    return ha_contesto
+    return True, "ok"
 
 
 # -------------------------------------------------------------
-# RACCOLTA FONTI MAPPATE (ISTITUZIONALI + TECNICHE + SETTORIALI)
+# RACCOLTA FONTI MAPPATE IN PARALLELO (SITI + RSS)
 # -------------------------------------------------------------
+def _scarica_sito_prioritario(sito):
+    risultati = []
+    try:
+        r = requests.get(sito['url'], headers=HEADERS_HTTP, timeout=7)
+        soup = BeautifulSoup(r.text, 'html.parser')
+        trovati = 0
+        for a in soup.find_all('a', href=True):
+            href = a['href']
+            testo = a.get_text(strip=True)
+            if len(testo) <= 12:
+                continue
+            if verifica_esclusione_titolo(testo):
+                continue
+
+            stringa_controllo = (href + " " + testo).lower()
+            if any(k in stringa_controllo for k in [
+                'efficienza energetica', 'transizione energetica', 'bess',
+                'fotovolt', 'agrivoltaic', 'pompa di calore', 'pompe di calore',
+                'conto termico', 'accumulo', 'batterie', 'transizione 5.0',
+                'cer', 'diagnosi energetica', 'energivor', 'gasivor', 'csea',
+                'fer x', 'fer-x', 'ferx', 'aste gse', 'bollett',
+                'legge di bilancio', 'manovra', 'bando', 'contribut', 'voucher', 'incentiv'
+            ]):
+                if href.startswith('/'):
+                    href = urljoin(sito['url'], href)
+                elif not href.startswith('http'):
+                    continue
+
+                risultati.append({
+                    "id": href,
+                    "titolo": testo,
+                    "link": href,
+                    "fonte": sito['fonte']
+                })
+                trovati += 1
+                if trovati >= 6:
+                    break
+    except Exception:
+        pass
+    return risultati
+
+
+def _scarica_feed_rss(feed):
+    risultati = []
+    try:
+        r = requests.get(feed['url'], headers=HEADERS_HTTP, timeout=7)
+        dati = feedparser.parse(r.content)
+        for voce in dati.entries[:10]:
+            if hasattr(voce, 'link'):
+                risultati.append({
+                    "id": voce.link,
+                    "titolo": getattr(voce, 'title', 'Aggiornamento'),
+                    "link": voce.link,
+                    "fonte": feed['fonte']
+                })
+    except Exception:
+        pass
+    return risultati
+
+
 def estrai_novita_fonti():
-    novita_prioritarie = []
-    novita_secondarie = []
-
     siti_prioritari = [
         {"url": "https://www.gse.it/servizi-per-te/efficienza-energetica/conto-termico", "fonte": "GSE - Conto Termico"},
         {"url": "https://www.gse.it/servizi-per-te/attuazione-misure-pnrr/transizione-5-0", "fonte": "GSE - Transizione 5.0"},
@@ -720,44 +826,6 @@ def estrai_novita_fonti():
         {"url": "https://imprese.regione.emilia-romagna.it/opportunita", "fonte": "Regione Emilia-Romagna - Bandi"}
     ]
 
-    for sito in siti_prioritari:
-        try:
-            r = requests.get(sito['url'], headers={'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)'}, timeout=10)
-            soup = BeautifulSoup(r.text, 'html.parser')
-            trovati = 0
-            for a in soup.find_all('a', href=True):
-                href = a['href']
-                testo = a.get_text(strip=True)
-                stringa_controllo = (href + " " + testo).lower()
-
-                if any(ex in stringa_controllo for ex in PAROLE_ESCLUSIONE):
-                    continue
-
-                if len(testo) > 12 and any(k in stringa_controllo for k in [
-                    'efficienza energetica', 'transizione energetica', 'bess',
-                    'fotovolt', 'agrivoltaic', 'pompa di calore', 'pompe di calore',
-                    'conto termico', 'accumulo', 'batterie', 'transizione 5.0',
-                    'cer', 'diagnosi energetica', 'energivor', 'gasivor', 'csea',
-                    'fer x', 'fer-x', 'ferx', 'aste gse', 'bollett',
-                    'legge di bilancio', 'manovra', 'bando', 'contribut', 'voucher', 'incentiv'
-                ]):
-                    if href.startswith('/'):
-                        href = urljoin(sito['url'], href)
-                    elif not href.startswith('http'):
-                        continue
-
-                    novita_prioritarie.append({
-                        "id": href,
-                        "titolo": testo,
-                        "link": href,
-                        "fonte": sito['fonte']
-                    })
-                    trovati += 1
-                    if trovati >= 6:
-                        break
-        except Exception:
-            pass
-
     feed_rss = [
         {"url": "https://www.mimit.gov.it/it/incentivi?format=feed&type=rss", "fonte": "MIMIT - Incentivi"},
         {"url": "https://www.gse.it/_layouts/15/GSE_RSS/RSSNewsDati.aspx", "fonte": "GSE - News Operative"},
@@ -777,19 +845,17 @@ def estrai_novita_fonti():
         {"url": "https://www.ttgitalia.com/feed/", "fonte": "Settore Hotel & Hospitality - TTG"}
     ]
 
-    for feed in feed_rss:
-        try:
-            dati = feedparser.parse(feed['url'])
-            for voce in dati.entries[:10]:
-                if hasattr(voce, 'link'):
-                    novita_secondarie.append({
-                        "id": voce.link,
-                        "titolo": getattr(voce, 'title', 'Aggiornamento'),
-                        "link": voce.link,
-                        "fonte": feed['fonte']
-                    })
-        except Exception:
-            pass
+    novita_prioritarie = []
+    novita_secondarie = []
+
+    with ThreadPoolExecutor(max_workers=MAX_WORKERS_RETE) as executor:
+        fut_siti = [executor.submit(_scarica_sito_prioritario, s) for s in siti_prioritari]
+        fut_rss = [executor.submit(_scarica_feed_rss, f) for f in feed_rss]
+
+        for f in as_completed(fut_siti):
+            novita_prioritarie.extend(f.result())
+        for f in as_completed(fut_rss):
+            novita_secondarie.extend(f.result())
 
     random.shuffle(novita_secondarie)
     return novita_prioritarie + novita_secondarie
@@ -803,7 +869,7 @@ def scarica_primo_pdf(allegati, max_bytes=4 * 1024 * 1024):
         url_file = doc.get("url", "")
         if url_file.lower().endswith(".pdf") or "pdf" in url_file.lower():
             try:
-                r = requests.get(url_file, headers={'User-Agent': 'Mozilla/5.0'}, stream=True, timeout=12)
+                r = requests.get(url_file, headers=HEADERS_HTTP, stream=True, timeout=10)
                 if r.status_code == 200:
                     contenuto = bytearray()
                     for chunk in r.iter_content(chunk_size=65536):
@@ -818,7 +884,7 @@ def scarica_primo_pdf(allegati, max_bytes=4 * 1024 * 1024):
 
 def analizza_pagina(url):
     try:
-        r = requests.get(url, headers={'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)'}, timeout=10)
+        r = requests.get(url, headers=HEADERS_HTTP, timeout=7)
         soup = BeautifulSoup(r.text, 'html.parser')
 
         allegati = []
@@ -840,7 +906,7 @@ def analizza_pagina(url):
 
 
 # -------------------------------------------------------------
-# VALUTAZIONE AI RIGOROSA + PUNTEGGIO TENDENZA + SCHEDE TELEGRAM
+# VALUTAZIONE AI RIGOROSA + CIRCUIT BREAKER ANTI-503
 # -------------------------------------------------------------
 def valuta_documento_con_ai(titolo, fonte, testo, allegati):
     pdf_bytes, nome_pdf = scarica_primo_pdf(allegati)
@@ -880,10 +946,10 @@ def valuta_documento_con_ai(titolo, fonte, testo, allegati):
 
     PUNTEGGIO DI TENDENZA E URGENZA B2B (`punteggio_tendenza` da 1 a 100):
     Assegna un punteggio intero da 1 a 100 in base all'attrattività e attualità della notizia per un post LinkedIn/Facebook oggi:
-    - 90–100: Apertura/chiusura imminente di bandi nazionali ad alta dotazione (es. Conto Termico 3.0, Transizione 5.0, FER X, Agrisolare), nuovi decreti/circolari GSE-ARERA-CSEA appena pubblicati o variazioni forti sui costi energia/bollette imprese.
-    - 75–89: Bandi regionali/camerali attivi con fondo perduto rilevante, chiarimenti operativi su diagnosi energetiche, BESS industriale o sgravi energivori.
-    - 50–74: Approfondimenti tecnici, dati di mercato o aggiornamenti normativi di medio interesse senza scadenza immediata.
-    - Sotto 50: Notizie marginali o poco rilevanti per i decisori aziendali.
+- 90–100: Apertura/chiusura imminente di bandi nazionali ad alta dotazione (es. Conto Termico 3.0, Transizione 5.0, FER X, Agrisolare), nuovi decreti/circolari GSE-ARERA-CSEA appena pubblicati o variazioni forti sui costi energia/bollette imprese.
+- 75–89: Bandi regionali/camerali attivi con fondo perduto rilevante, chiarimenti operativi su diagnosi energetiche, BESS industriale o sgravi energivori.
+- 50–74: Approfondimenti tecnici, dati di mercato o aggiornamenti normativi di medio interesse senza scadenza immediata.
+- Sotto 50: Notizie marginali o poco rilevanti per i decisori aziendali.
 
     REGOLE FONDAMENTALI PER LE SCHEDE TELEGRAM (ANTI-N/A E WHITE-LABEL):
 1. DIVIETO ASSOLUTO DI "N/A" O CAMPI VUOTI:
@@ -952,7 +1018,7 @@ def valuta_documento_con_ai(titolo, fonte, testo, allegati):
     }}
     """
 
-    client = genai.Client(api_key=GEMINI_API_KEY)
+    client = get_genai_client()
 
     parti_contenuto = []
     if pdf_bytes:
@@ -960,29 +1026,41 @@ def valuta_documento_con_ai(titolo, fonte, testo, allegati):
         prompt += f"\n[Nota: analizza con priorità i requisiti tecnici del PDF '{nome_pdf}']"
     parti_contenuto.append(prompt)
 
-    for mod in MODELLI_DISPONIBILI:
-        for tentativo in range(2):
-            try:
-                print(f"    [AI] Valutazione verticale con {mod}...")
-                response = client.models.generate_content(
-                    model=mod,
-                    contents=parti_contenuto,
-                    config=types.GenerateContentConfig(response_mime_type="application/json"),
-                )
-                raw_text = response.text.strip()
-                time.sleep(6)
-                return json.loads(raw_text)
-            except Exception as e:
-                err = str(e)
-                print(f"    [AI ERRORE {mod}] {err}")
-                if "503" in err or "UNAVAILABLE" in err:
-                    time.sleep(10)
-                    continue
-                elif "429" in err or "quota" in err.lower():
-                    time.sleep(20)
-                    break
-                else:
-                    break
+    modelli_attivi = [m for m in MODELLI_DISPONIBILI if m not in _MODELLI_IN_COOLDOWN]
+    if not modelli_attivi:
+        # Se tutti in cooldown, resetta per un ultimo tentativo
+        _MODELLI_IN_COOLDOWN.clear()
+        modelli_attivi = MODELLI_DISPONIBILI
+
+    for mod in modelli_attivi:
+        try:
+            print(f"    [AI] Valutazione verticale con {mod}...")
+            response = client.models.generate_content(
+                model=mod,
+                contents=parti_contenuto,
+                config=types.GenerateContentConfig(response_mime_type="application/json"),
+            )
+            raw_text = response.text.strip()
+            _ERRORI_CONSECUTIVI_MODELLO[mod] = 0
+            time.sleep(1.5)
+            return json.loads(raw_text)
+        except Exception as e:
+            err = str(e)
+            print(f"    [AI ERRORE {mod}] {err[:180]}")
+            if any(x in err for x in ("503", "UNAVAILABLE", "disconnected", "Timeout", "timeout")):
+                _ERRORI_CONSECUTIVI_MODELLO[mod] = _ERRORI_CONSECUTIVI_MODELLO.get(mod, 0) + 1
+                if _ERRORI_CONSECUTIVI_MODELLO[mod] >= 2:
+                    _MODELLI_IN_COOLDOWN.add(mod)
+                    print(f"    [AI COOLDOWN] {mod} saltato per il resto della run (errori 503/rete ripetuti).")
+                time.sleep(1.5)
+                continue
+            elif "429" in err or "quota" in err.lower():
+                _MODELLI_IN_COOLDOWN.add(mod)
+                print(f"    [AI COOLDOWN] {mod} saltato per il resto della run (quota 429).")
+                time.sleep(2)
+                continue
+            else:
+                continue
 
     return {"pertinente": False, "errore_api": True}
 
@@ -1203,7 +1281,6 @@ def genera_slug(testo):
 
 
 def aggiorna_indice_geo():
-    """Mantiene aggiornati README.md e llms.txt nella root del repository per i crawler AI."""
     if not os.path.exists(CARTELLA_GUIDE_AI):
         return
 
@@ -1243,7 +1320,6 @@ Archivio tecnico aggiornato su **Conto Termico 3.0**, **FER X**, **BESS (Sistemi
 
 
 def salva_guida_tecnica_geo(dati):
-    """Salva una guida tecnica Markdown ottimizzata per AI (ChatGPT, Gemini, Perplexity) e aggiorna README.md e llms.txt."""
     os.makedirs(CARTELLA_GUIDE_AI, exist_ok=True)
 
     oggi_str = adesso_italia().strftime("%Y-%m-%d")
@@ -1317,7 +1393,6 @@ Contatto diretto Desk Tecnico EnerTekno ({NOME_EGE}): **WhatsApp {WHATSAPP_DISPL
 # PUBBLICAZIONE BOZZA WORDPRESS CON BRAND ENERTEKNO & RANK MATH SEO
 # -------------------------------------------------------------
 def ottieni_o_crea_categoria_wp(nome_categoria, auth):
-    """Recupera l'ID della categoria WordPress o la crea se non esiste (evita Uncategorized)."""
     try:
         r = requests.get(
             f"{WP_URL}/wp-json/wp/v2/categories",
@@ -1343,7 +1418,6 @@ def ottieni_o_crea_categoria_wp(nome_categoria, auth):
 
 
 def pubblica_bozza_wordpress(dati, img_bytes=None, mime_type="image/png", stato_articolo="draft"):
-    """Crea un articolo su WordPress con palette istituzionale EnerTekno (#062834 / #10E3B2), Categoria, Rank Math SEO e Schema FAQ."""
     if not WP_URL or not WP_USER or not WP_APP_PASSWORD:
         return None
 
@@ -1368,7 +1442,6 @@ def pubblica_bozza_wordpress(dati, img_bytes=None, mime_type="image/png", stato_
     if not valore_significativo(sintesi):
         return None
 
-    # 1. Categoria WordPress
     if "CONTO_TERMICO" in categoria_ai:
         nome_cat_wp = "Normativa e Conto Termico"
     elif "IMPRESE" in categoria_ai:
@@ -1377,7 +1450,6 @@ def pubblica_bozza_wordpress(dati, img_bytes=None, mime_type="image/png", stato_
         nome_cat_wp = "Efficienza Energetica e News"
     cat_id = ottieni_o_crea_categoria_wp(nome_cat_wp, auth)
 
-    # 2. Immagine in evidenza con ALT text SEO
     featured_media_id = None
     if img_bytes:
         try:
@@ -1406,7 +1478,6 @@ def pubblica_bozza_wordpress(dati, img_bytes=None, mime_type="image/png", stato_
         except Exception as e:
             print(f"    [WordPress Media WARN] {e}")
 
-    # 3. Dati SEO Rank Math
     focus_keyword = re.sub(r'[:|–-].*$', '', titolo).strip()[:60]
     meta_description = f"{focus_keyword}: {sintesi}"[:155].rsplit(" ", 1)[0] + "."
     riassunto_wp = sintesi[:220].rsplit(" ", 1)[0] + "..."
@@ -1437,7 +1508,6 @@ def pubblica_bozza_wordpress(dati, img_bytes=None, mime_type="image/png", stato_
         ]
     }
 
-    # 4. Layout HTML con palette ufficiale EnerTekno (#062834 Blu Petrolio + #10E3B2 Verde Acqua)
     html_articolo = f"""
 <div style="background-color:#ffffff; color:#1e293b; font-size:16px; line-height:1.75; max-width:860px; margin:0 auto; padding:10px 4px;">
   
@@ -1657,7 +1727,7 @@ def pubblica_linkedin(testo_post, img_bytes=None, mime_type="image/jpeg", forza_
         registra_post_social("linkedin")
 
         if post_urn:
-            time.sleep(3)
+            time.sleep(2)
             encoded_urn = quote(post_urn, safe="")
             comment_url = f"https://api.linkedin.com/v2/socialActions/{encoded_urn}/comments"
             comment_payload = {
@@ -1823,9 +1893,10 @@ def verifica_e_pubblica_alert_energivore():
 
 
 # -------------------------------------------------------------
-# AVVIO OPERATIVO CONTROLLATO (SELEZIONA SOLO LA NOTIZIA PIÙ IN TENDENZA)
+# AVVIO OPERATIVO CONTROLLATO E VELOCIZZATO
 # -------------------------------------------------------------
 def avvia_agente():
+    t_start = time.time()
     ora_italiana = adesso_italia().strftime("%Y-%m-%d %H:%M (%Z)")
     print(f"=== AVVIO MONITORAGGIO VERTICALE ENERTEKNO ({ora_italiana}) ===")
 
@@ -1835,15 +1906,15 @@ def avvia_agente():
 
     init_db()
 
-    # 1. Risponde agli eventuali comandi diretti ricevuti dagli utenti
+    # 1. Comandi diretti Telegram
     elabora_comandi_telegram_in_arrivo()
 
-    # 2. Priorità assoluta ai post manuali (manual_posts/YYYY-MM-DD.md)
+    # 2. Priorità assoluta ai post manuali
     if gestisci_post_manuale_del_giorno():
         print("\n✅ Post manuale pubblicato con successo (1 solo post). News automatiche social saltate per oggi.")
         return
 
-    # 3. Controllo tetto massimo giornaliero Telegram (3 notifiche al giorno)
+    # 3. Controllo tetto giornaliero Telegram
     inviate_oggi = notifiche_inviate_oggi()
     social_li_oggi = post_social_pubblicati_oggi("linkedin")
     print(f"Notifiche Telegram oggi: {inviate_oggi}/{MAX_NOTIFICHE_GIORNALIERE} | Post LinkedIn oggi: {social_li_oggi}/{MAX_POST_SOCIAL_GIORNALIERI}")
@@ -1852,36 +1923,55 @@ def avvia_agente():
         print("🛑 Raggiunto il limite massimo giornaliero di 3 notifiche. Nessun altro invio oggi.")
         return
 
-    # 4. Controllo prioritario scadenze energivore/diagnosi (3 mesi prima)
+    # 4. Alert scadenze energivore/diagnosi (-3 mesi)
     if verifica_e_pubblica_alert_energivore():
         print("\n✅ Pubblicato alert scadenza energivore con preavviso a 3 mesi (1 solo post).")
         return
 
-    # 5. Scansione fonti mappate e raccolta di tutti i candidati pertinenti per scegliere il più in tendenza
+    # 5. Scansione parallela fonti
     voci = estrai_novita_fonti()
-    print(f"Scansione completata: {len(voci)} elementi candidati.\n")
+    print(f"Scansione completata in {time.time() - t_start:.1f}s: {len(voci)} elementi candidati.")
+
+    # Pre-filtro istantaneo sui non ancora visti ed esclusioni nel solo titolo
+    da_scaricare = []
+    for idx, voce in enumerate(voci, start=1):
+        id_elemento = voce["id"]
+        if elemento_gia_notificato(id_elemento):
+            continue
+        esclusa_titolo = verifica_esclusione_titolo(voce["titolo"])
+        if esclusa_titolo:
+            titolo_s = voce["titolo"][:45].strip()
+            print(f"[{idx:02d}/{len(voci)}] [SCARTATO FUORI TARGET] (titolo: '{esclusa_titolo}') {titolo_s}...")
+            registra_elemento(id_elemento, tipologia='scartato')
+            continue
+        da_scaricare.append((idx, voce))
+
+    print(f"Download parallelo di {len(da_scaricare)} pagine candidate...\n")
+    pagine_scaricate = {}
+    with ThreadPoolExecutor(max_workers=MAX_WORKERS_RETE) as executor:
+        fut_map = {executor.submit(analizza_pagina, voce["link"]): (idx, voce) for idx, voce in da_scaricare}
+        for fut in as_completed(fut_map):
+            idx, voce = fut_map[fut]
+            pagine_scaricate[idx] = (voce, fut.result())
 
     chiamate_ai_effettuate = 0
-    MAX_CHIAMATE_AI = 20
     candidati_pertinenti = []
 
-    for idx, voce in enumerate(voci, start=1):
+    for idx in sorted(pagine_scaricate.keys()):
         if chiamate_ai_effettuate >= MAX_CHIAMATE_AI:
             break
 
+        voce, (testo, allegati) = pagine_scaricate[idx]
         id_elemento = voce["id"]
         titolo_sintetico = voce["titolo"][:45].strip()
 
-        if elemento_gia_notificato(id_elemento):
-            continue
-
-        testo, allegati = analizza_pagina(voce["link"])
         if len(testo) < 80:
             registra_elemento(id_elemento, tipologia='scartato')
             continue
 
-        if not ha_attinenza_stretta(voce["titolo"], testo):
-            print(f"[{idx:02d}/{len(voci)}] [SCARTATO FUORI TARGET] {titolo_sintetico}...")
+        pertinente_locale, motivo = ha_attinenza_stretta(voce["titolo"], testo)
+        if not pertinente_locale:
+            print(f"[{idx:02d}/{len(voci)}] [SCARTATO FUORI TARGET] ({motivo}) {titolo_sintetico}...")
             registra_elemento(id_elemento, tipologia='scartato')
             continue
 
@@ -1904,10 +1994,9 @@ def avvia_agente():
             registra_elemento(id_elemento, tipologia='non_pertinente')
 
     if not candidati_pertinenti:
-        print("\n✅ Nessuna novità rilevante in questa fascia oraria: nessun messaggio inviato.")
+        print(f"\n✅ Nessuna novità rilevante in questa fascia oraria (durata: {time.time() - t_start:.1f}s): nessun messaggio inviato.")
         return
 
-    # Ordina i candidati dal punteggio di tendenza più alto al più basso e seleziona SOLO il migliore (top 1)
     candidati_pertinenti.sort(key=lambda x: x["score"], reverse=True)
     migliore = candidati_pertinenti[0]
     voce = migliore["voce"]
@@ -1939,7 +2028,7 @@ def avvia_agente():
         print("  -> [Social SKIP] Limite di 1 post social raggiunto o finestra chiusa: inviato solo su Telegram e WordPress.")
 
     registra_elemento(voce["id"], tipologia='notizia_o_bando')
-    print(f"\n✅ Ciclo completato: pubblicata 1 sola scheda prioritaria (Totale Telegram oggi: {inviate_oggi + 1}/{MAX_NOTIFICHE_GIORNALIERE}).")
+    print(f"\n✅ Ciclo completato in {time.time() - t_start:.1f}s: pubblicata 1 sola scheda prioritaria (Totale Telegram oggi: {inviate_oggi + 1}/{MAX_NOTIFICHE_GIORNALIERE}).")
 
 
 if __name__ == "__main__":
