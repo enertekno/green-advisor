@@ -677,7 +677,7 @@ def invia_telegram(chat_id, testo, reply_markup=None):
         print("    [Telegram ERRORE] TELEGRAM_BOT_TOKEN assente nei Secrets.")
         return
 
-    url_api = f"[https://api.telegram.org/bot](https://api.telegram.org/bot){TELEGRAM_BOT_TOKEN}/sendMessage"
+    url_api = "[https://api.telegram.org/bot](https://api.telegram.org/bot)" + TELEGRAM_BOT_TOKEN + "/sendMessage"
     payload = {
         "chat_id": chat_id,
         "text": testo,
@@ -708,7 +708,7 @@ def elabora_comandi_telegram_in_arrivo():
         return
 
     last_update_id = int(leggi_stato_bot("last_telegram_update_id", "0"))
-    url = f"[https://api.telegram.org/bot](https://api.telegram.org/bot){TELEGRAM_BOT_TOKEN}/getUpdates?offset={last_update_id + 1}&timeout=3"
+    url = "[https://api.telegram.org/bot](https://api.telegram.org/bot)" + TELEGRAM_BOT_TOKEN + f"/getUpdates?offset={last_update_id + 1}&timeout=3"
 
     try:
         r = requests.get(url, timeout=8)
@@ -763,7 +763,7 @@ def elabora_comandi_telegram_in_arrivo():
                 testo_wa = quote(f"Salve Enertekno, vorrei supporto tecnico su una pratica Conto Termico: {g['titolo']}")
                 tastiera = {
                     "inline_keyboard": [
-                        [{"text": "💬 Richiedi Consulenza Pratica GSE", "url": f"[https://wa.me/](https://wa.me/){WHATSAPP_NUMERO}?text={testo_wa}"}]
+                        [{"text": "💬 Richiedi Consulenza Pratica GSE", "url": "[https://wa.me/](https://wa.me/)" + WHATSAPP_NUMERO + "?text=" + testo_wa}]
                     ]
                 }
                 invia_telegram(chat_id, scheda_ct, reply_markup=tastiera)
@@ -1114,7 +1114,7 @@ def inoltra_a_canali(dati, url_fonte, fonte_originale=""):
             testo_wa_ek = quote(f"Salve Enertekno, vorrei una verifica tecnica per: {titolo_box}")
             tastiera_ek = {
                 "inline_keyboard": [
-                    [{"text": "💬 Richiedi Valutazione EnerTekno", "url": f"[https://wa.me/](https://wa.me/){WHATSAPP_NUMERO}?text={testo_wa_ek}"}]
+                    [{"text": "💬 Richiedi Valutazione EnerTekno", "url": "[https://wa.me/](https://wa.me/)" + WHATSAPP_NUMERO + "?text=" + testo_wa_ek}]
                 ]
             }
             invia_telegram(CANALI["PMI_ENERTEKNO"], msg_ek, reply_markup=tastiera_ek)
@@ -1127,7 +1127,7 @@ def inoltra_a_canali(dati, url_fonte, fonte_originale=""):
         s = schede["PMI"]
         if scheda_valida(s, ["sintesi_vantaggio", "esempio_rientro", "cosa_fare_ora"]):
             blocchi_oa = [
-                f"🏢 *OBIETTIVO AMBIENTE | SPORTELLO ENERGIA*\n\n",
+                "🏢 *OBIETTIVO AMBIENTE | SPORTELLO ENERGIA*\n\n",
                 f"⚡ *{titolo_box}*\n\n",
                 avviso_bozza
             ]
@@ -1148,7 +1148,7 @@ def inoltra_a_canali(dati, url_fonte, fonte_originale=""):
             testo_wa_oa = quote(f"Salve Obiettivo Ambiente, vorrei supporto tecnico per: {titolo_box}")
             tastiera_oa = {
                 "inline_keyboard": [
-                    [{"text": "💬 Chiedi al Desk Energia", "url": f"[https://wa.me/](https://wa.me/){WHATSAPP_NUMERO}?text={testo_wa_oa}"}]
+                    [{"text": "💬 Chiedi al Desk Energia", "url": "[https://wa.me/](https://wa.me/)" + WHATSAPP_NUMERO + "?text=" + testo_wa_oa}]
                 ]
             }
             invia_telegram(CANALI["OBIETTIVO_AMBIENTE"], msg_oa, reply_markup=tastiera_oa)
@@ -1158,7 +1158,7 @@ def inoltra_a_canali(dati, url_fonte, fonte_originale=""):
         s = schede["INSTALLATORI"]
         if scheda_valida(s, ["opportunita_cantieri", "procedure_adempimenti_ct", "leva_consulenza"]):
             blocchi_inst = [
-                f"🔧 *DESK INSTALLATORI | PROCEDURE & CANTIERI*\n\n",
+                "🔧 *DESK INSTALLATORI | PROCEDURE & CANTIERI*\n\n",
                 f"📌 *{titolo_box}*\n\n",
                 avviso_bozza
             ]
@@ -1178,7 +1178,7 @@ def inoltra_a_canali(dati, url_fonte, fonte_originale=""):
             testo_wa_inst = quote(f"Salve Enertekno, vorrei supporto tecnico/pratiche per: {titolo_box}")
             tastiera_inst = {
                 "inline_keyboard": [
-                    [{"text": "💬 Consulenza Pratica GSE / ENEA", "url": f"[https://wa.me/](https://wa.me/){WHATSAPP_NUMERO}?text={testo_wa_inst}"}]
+                    [{"text": "💬 Consulenza Pratica GSE / ENEA", "url": "[https://wa.me/](https://wa.me/)" + WHATSAPP_NUMERO + "?text=" + testo_wa_inst}]
                 ]
             }
             invia_telegram(CANALI["INSTALLATORI"], msg_inst, reply_markup=tastiera_inst)
@@ -1191,7 +1191,7 @@ def inoltra_a_canali(dati, url_fonte, fonte_originale=""):
         s = schede["PROFESSIONISTI"]
         if scheda_valida(s, ["quadro_normativo", "perizie_asseverazioni"]):
             blocchi_prof = [
-                f"📐 *DESK TECNICO | NORMATIVA & PROGETTAZIONE*\n\n",
+                "📐 *DESK TECNICO | NORMATIVA & PROGETTAZIONE*\n\n",
                 f"📌 *{titolo_box}*\n\n",
                 avviso_bozza
             ]
@@ -1211,7 +1211,7 @@ def inoltra_a_canali(dati, url_fonte, fonte_originale=""):
             testo_wa_prof = quote(f"Salve Enertekno, vorrei confrontarmi sugli aspetti tecnici di: {titolo_box}")
             tastiera_prof = {
                 "inline_keyboard": [
-                    [{"text": "💬 Confronto con il Desk Tecnico", "url": f"[https://wa.me/](https://wa.me/){WHATSAPP_NUMERO}?text={testo_wa_prof}"}]
+                    [{"text": "💬 Confronto con il Desk Tecnico", "url": "[https://wa.me/](https://wa.me/)" + WHATSAPP_NUMERO + "?text=" + testo_wa_prof}]
                 ]
             }
             invia_telegram(CANALI["PROFESSIONISTI"], msg_prof, reply_markup=tastiera_prof)
@@ -1223,7 +1223,7 @@ def inoltra_a_canali(dati, url_fonte, fonte_originale=""):
         s = schede["ENTI"]
         if scheda_valida(s, ["opportunita_pa", "azione_rup"]):
             blocchi_enti = [
-                f"🏛 *DESK PA | EFFICIENZA EDIFICI PUBBLICI*\n\n",
+                "🏛 *DESK PA | EFFICIENZA EDIFICI PUBBLICI*\n\n",
                 f"📌 *{titolo_box}*\n\n",
                 avviso_bozza
             ]
@@ -1242,7 +1242,7 @@ def inoltra_a_canali(dati, url_fonte, fonte_originale=""):
             testo_wa_enti = quote(f"Salve Enertekno, chiediamo supporto RUP per: {titolo_box}")
             tastiera_enti = {
                 "inline_keyboard": [
-                    [{"text": "💬 Assistenza RUP WhatsApp", "url": f"[https://wa.me/](https://wa.me/){WHATSAPP_NUMERO}?text={testo_wa_enti}"}]
+                    [{"text": "💬 Assistenza RUP WhatsApp", "url": "[https://wa.me/](https://wa.me/)" + WHATSAPP_NUMERO + "?text=" + testo_wa_enti}]
                 ]
             }
             invia_telegram(CANALI["ENTI"], msg_enti, reply_markup=tastiera_enti)
@@ -1486,6 +1486,7 @@ def pubblica_bozza_wordpress(dati, img_bytes=None, mime_type="image/png", stato_
         ]
     }
 
+    wa_link = "[https://wa.me/](https://wa.me/)" + WHATSAPP_NUMERO
     html_articolo = f"""
 <div style="background-color:#ffffff; color:#1e293b; font-size:16px; line-height:1.75; max-width:860px; margin:0 auto; padding:10px 4px;">
   
@@ -1538,7 +1539,7 @@ def pubblica_bozza_wordpress(dati, img_bytes=None, mime_type="image/png", stato_
 
     <div style="background-color:#062834; color:#ffffff; padding:14px 18px; border-radius:8px; font-size:15px;">
       <strong style="color:#10E3B2;">Contatto diretto Desk Tecnico EnerTekno:</strong> 
-      <a href="[https://wa.me/](https://wa.me/){WHATSAPP_NUMERO}" style="color:#ffffff; font-weight:700; text-decoration:underline;">WhatsApp {WHATSAPP_DISPLAY}</a>
+      <a href="{wa_link}" style="color:#ffffff; font-weight:700; text-decoration:underline;">WhatsApp {WHATSAPP_DISPLAY}</a>
     </div>
   </div>
 </div>
@@ -1707,7 +1708,7 @@ def pubblica_linkedin(testo_post, img_bytes=None, mime_type="image/jpeg", forza_
         if post_urn:
             time.sleep(2)
             encoded_urn = quote(post_urn, safe="")
-            comment_url = f"[https://api.linkedin.com/v2/socialActions/](https://api.linkedin.com/v2/socialActions/){encoded_urn}/comments"
+            comment_url = "[https://api.linkedin.com/v2/socialActions/](https://api.linkedin.com/v2/socialActions/)" + encoded_urn + "/comments"
             comment_payload = {
                 "actor": person_urn,
                 "message": {
@@ -1741,7 +1742,7 @@ def pubblica_facebook(testo_post, img_bytes=None, mime_type="image/jpeg", forza_
 
     try:
         if img_bytes:
-            url_photo = f"[https://graph.facebook.com/v22.0/](https://graph.facebook.com/v22.0/){FB_PAGE_ID}/photos"
+            url_photo = "[https://graph.facebook.com/v22.0/](https://graph.facebook.com/v22.0/)" + FB_PAGE_ID + "/photos"
             ext = "png" if mime_type == "image/png" else "jpg"
             files = {"source": (f"enertekno_post.{ext}", img_bytes, mime_type)}
             data = {
@@ -1750,7 +1751,7 @@ def pubblica_facebook(testo_post, img_bytes=None, mime_type="image/jpeg", forza_
             }
             resp = requests.post(url_photo, data=data, files=files, timeout=30)
         else:
-            url_feed = f"[https://graph.facebook.com/v22.0/](https://graph.facebook.com/v22.0/){FB_PAGE_ID}/feed"
+            url_feed = "[https://graph.facebook.com/v22.0/](https://graph.facebook.com/v22.0/)" + FB_PAGE_ID + "/feed"
             data = {
                 "message": testo_post,
                 "access_token": FB_PAGE_ACCESS_TOKEN
@@ -1768,7 +1769,7 @@ def pubblica_facebook(testo_post, img_bytes=None, mime_type="image/jpeg", forza_
 
         if target_post_id:
             time.sleep(2)
-            url_comment = f"[https://graph.facebook.com/v22.0/](https://graph.facebook.com/v22.0/){target_post_id}/comments"
+            url_comment = "[https://graph.facebook.com/v22.0/](https://graph.facebook.com/v22.0/)" + str(target_post_id) + "/comments"
             comment_data = {
                 "message": f"💬 Vuoi verificare se la tua azienda o il tuo condominio può accedere a queste agevolazioni? Commenta qui sotto o scrivici su WhatsApp al {WHATSAPP_DISPLAY}.",
                 "access_token": FB_PAGE_ACCESS_TOKEN
