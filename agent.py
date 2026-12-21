@@ -7,7 +7,6 @@ import shutil
 import sqlite3
 import random
 import textwrap
-from concurrent.futures import ThreadPoolExecutor, as_completed
 import requests
 import feedparser
 from bs4 import BeautifulSoup
@@ -60,58 +59,31 @@ WP_URL = (os.getenv("WP_URL") or "").strip().rstrip("/")
 WP_USER = (os.getenv("WP_USER") or "").strip()
 WP_APP_PASSWORD = (os.getenv("WP_APP_PASSWORD") or "").strip()
 
-# Strategia modelli tarata sulle quote Free tier di AI Studio:
-# - Triage (Fase 1, fino a 15 chiamate/run): priorità a gemini-3.5-flash-lite (500 RPD / 15 RPM)
-# - Generazione (Fase 2, 1 chiamata/run sul vincitore): priorità a gemini-3.8-flash (20 RPD / 5 RPM)
-MODELLI_TRIAGE = [
-    "gemini-3.5-flash-lite",
-    "gemini-2.5-flash"
-]
-
-MODELLI_GENERAZIONE = [
+MODELLI_DISPONIBILI = [
     "gemini-3.8-flash",
     "gemini-2.5-flash",
-    "gemini-3.5-flash-lite"
+    "gemini-2.5-flash-lite"
 ]
-
-# Pausa minima dopo una chiamata riuscita per rispettare il limite RPM di ciascun modello
-PAUSA_RPM_MODELLO = {
-    "gemini-3.5-flash-lite": 4.2,
-    "gemini-2.5-flash": 6.0,
-    "gemini-3.8-flash": 12.5
-}
 
 MAX_NOTIFICHE_GIORNALIERE = 3     # Max 3 schede Telegram al giorno
 MAX_POST_SOCIAL_GIORNALIERI = 1   # Max 1 post al giorno su LinkedIn e Facebook
 MAX_POST_LINKEDIN_SETTIMANA = 4   # Max 4 post a settimana su LinkedIn
-MAX_CANDIDATI_TRIAGE = 15         # Max articoli valutati in Fase 1 (lightweight)
-MAX_CARATTERI_TRIAGE = 2500       # Testo inviato in Fase 1
-MAX_CARATTERI_GENERAZIONE = 10000 # Testo inviato in Fase 2 (solo vincitore)
-MAX_WORKERS_RETE = 8
 
 CARTELLA_POST_MANUALI = "manual_posts"
 CARTELLA_POST_PUBBLICATI = "published"
 
-HEADERS_HTTP = {
-    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
-}
-
+# Blocco rigido di sessione: impedisce in ogni caso più di 1 post per esecuzione
 SOCIAL_PUBBLICATO_IN_QUESTA_SESSIONE = {
     "linkedin": False,
     "facebook": False
 }
 
-_GENAI_CLIENT = None
-_ERRORI_CONSECUTIVI_MODELLO = {}
-_MODELLI_IN_COOLDOWN = set()
-_CACHE_IDS_NOTIFICATI = set()
-
 # -------------------------------------------------------------
 # SETTORI TARGET VERTICALI ENERTEKNO
 # -------------------------------------------------------------
 SETTORI_VERTICALI = [
-    "Agroalimentare (pastifici, industria alimentare, dolciaria, avicola, caseifici, trasformazione)",
-    "Manifatturiero (plastica, gomma, alluminio, ferro, trattamenti termici, farmaceutica, tessile, metalmeccanica)",
+    "Agroalimentare (pastifici, industria alimentare, industria dolciaria, industria avicola, caseifici, trasformazione)",
+    "Manifatturiero (lavorazione plastica, gomma, alluminio, ferro, trattamenti termici industriali, farmaceutica, tessile, metalmeccanica)",
     "Logistica & Catena del Freddo (magazzini refrigerati, hub logistici, celle frigorifere)",
     "Hotel & Terziario (strutture ricettive, centri commerciali, direzionale, cliniche/RSA)",
     "Condomini Centralizzati & Residenziale (centrali termiche condominiali, contabilizzazione, riqualificazione impianti)"
@@ -160,7 +132,7 @@ SCADENZE_ENERGIVORE = [
 ]
 
 # -------------------------------------------------------------
-# PRE-FILTRI TEMATICI (CON REGEX PER EVITARE FALSI POSITIVI)
+# PRE-FILTRI TEMATICI AMPLIATI (FER X, CER, DL BOLLETTE, BESS)
 # -------------------------------------------------------------
 PAROLE_CORE_ENERGIA = [
     "efficienza energetica", "transizione energetica", "bess",
@@ -178,7 +150,7 @@ PAROLE_CORE_ENERGIA = [
 PAROLE_CONTESTO_NORMATIVO = [
     "bando", "incentiv", "fondo perduto", "credito d'imposta", "pnrr",
     "agevolaz", "contribut", "finanziament", "avviso", "decreto",
-    "dl", "d.l.", "dm", "d.m.", "ddl", "legge di bilancio", "manovra",
+    "dl ", "d.l.", "dm ", "d.m.", "ddl", "legge di bilancio", "manovra",
     "voucher", "cciaa", "camera di commercio", "circolare", "regole",
     "portaltermico", "gse", "enea", "arera", "csea", "norma", "delibera",
     "dgr", "scadenza", "investiment", "risparmio", "impiant", "mercato",
@@ -195,20 +167,6 @@ PAROLE_ESCLUSIONE = [
     "borse di studio", "concorso pubblico", "assunzione", "graduatoria personale",
     "premio", "premi", "giuria", "convegno", "convegni", "webinar",
     "tavola rotonda", "fiera", "fiere", "cerimonia", "premiazione"
-]
-
-_ESATTE = {"cer", "dl", "dm", "ddl", "premio", "premi", "fiera", "fiere", "bess", "ferx", "asta", "aste"}
-REGEX_CORE = [
-    re.compile(r'\b' + re.escape(k) + (r'\b' if k in _ESATTE else ''), re.IGNORECASE)
-    for k in PAROLE_CORE_ENERGIA
-]
-REGEX_CONTESTO = [
-    re.compile(r'\b' + re.escape(k) + (r'\b' if k in _ESATTE else ''), re.IGNORECASE)
-    for k in PAROLE_CONTESTO_NORMATIVO
-]
-REGEX_ESCLUSIONE = [
-    re.compile(r'\b' + re.escape(k) + (r'\b' if k in _ESATTE else ''), re.IGNORECASE)
-    for k in PAROLE_ESCLUSIONE
 ]
 
 # -------------------------------------------------------------
@@ -237,80 +195,10 @@ GUIDE_CONTO_TERMICO_INSTALLATORI = [
 
 
 # -------------------------------------------------------------
-# CLIENT GEMINI CONDIVISO + CHIAMATA JSON CON CIRCUIT BREAKER
-# -------------------------------------------------------------
-def get_genai_client():
-    global _GENAI_CLIENT
-    if _GENAI_CLIENT is None:
-        _GENAI_CLIENT = genai.Client(
-            api_key=GEMINI_API_KEY,
-            http_options=types.HttpOptions(timeout=35000)
-        )
-    return _GENAI_CLIENT
-
-
-def _estrai_json_sicuro(raw_text):
-    """Pulisce eventuali blocchi ```json ... ``` prima del parsing."""
-    testo = (raw_text or "").strip()
-    if testo.startswith("```"):
-        testo = re.sub(r'^```(?:json)?\s*', '', testo, flags=re.IGNORECASE)
-        testo = re.sub(r'\s*```$', '', testo)
-    return json.loads(testo.strip())
-
-
-def _chiama_gemini_json(parti_contenuto, lista_modelli, max_output_tokens=2000, fase="AI"):
-    modelli_attivi = [m for m in lista_modelli if m not in _MODELLI_IN_COOLDOWN]
-    if not modelli_attivi:
-        return {"pertinente": False, "errore_api": True}
-
-    client = get_genai_client()
-
-    for mod in modelli_attivi:
-        try:
-            print(f"    [{fase}] Chiamata {mod} (max_out={max_output_tokens})...")
-            response = client.models.generate_content(
-                model=mod,
-                contents=parti_contenuto,
-                config=types.GenerateContentConfig(
-                    response_mime_type="application/json",
-                    max_output_tokens=max_output_tokens,
-                    temperature=0.2 if fase == "TRIAGE" else 0.5
-                ),
-            )
-            risultato = _estrai_json_sicuro(response.text)
-            _ERRORI_CONSECUTIVI_MODELLO[mod] = 0
-            pausa = PAUSA_RPM_MODELLO.get(mod, 4.0)
-            time.sleep(pausa)
-            return risultato
-        except Exception as e:
-            err = str(e)
-            print(f"    [{fase} ERRORE {mod}] {err[:180]}")
-            if "404" in err or "NOT_FOUND" in err:
-                _MODELLI_IN_COOLDOWN.add(mod)
-                print(f"    [AI COOLDOWN] {mod} rimosso per il resto della run (404 NOT_FOUND).")
-                continue
-            elif "429" in err or "quota" in err.lower() or "RESOURCE_EXHAUSTED" in err:
-                _MODELLI_IN_COOLDOWN.add(mod)
-                print(f"    [AI COOLDOWN] {mod} saltato per il resto della run (quota 429).")
-                time.sleep(2.0)
-                continue
-            elif any(x in err for x in ("503", "UNAVAILABLE", "disconnected", "Timeout", "timeout", "504", "DEADLINE_EXCEEDED")):
-                _ERRORI_CONSECUTIVI_MODELLO[mod] = _ERRORI_CONSECUTIVI_MODELLO.get(mod, 0) + 1
-                if _ERRORI_CONSECUTIVI_MODELLO[mod] >= 3:
-                    _MODELLI_IN_COOLDOWN.add(mod)
-                    print(f"    [AI COOLDOWN] {mod} saltato per il resto della run (errori 503/504/rete ripetuti).")
-                time.sleep(2.0)
-                continue
-            else:
-                continue
-
-    return {"pertinente": False, "errore_api": True}
-
-
-# -------------------------------------------------------------
 # PULIZIA RIGOROSA LINK ESTERNI PER POST SOCIAL
 # -------------------------------------------------------------
 def rimuovi_link_esterni(testo):
+    """Rimuove qualsiasi URL (http, https, www, wa.me) per massimizzare la portata organica."""
     if not testo:
         return ""
     testo_pulito = re.sub(r'https?://\S+', '', testo)
@@ -364,7 +252,7 @@ def formatta_hashtag(lista_tag, fallback="#EnerTekno #EfficienzaEnergetica"):
 
 
 # -------------------------------------------------------------
-# DATABASE E GESTIONE SCHEMA + CACHE IN MEMORIA
+# DATABASE E GESTIONE SCHEMA AUTOMATICA
 # -------------------------------------------------------------
 def normalizza_url(url):
     parsed = urlparse(url)
@@ -372,7 +260,6 @@ def normalizza_url(url):
 
 
 def init_db():
-    global _CACHE_IDS_NOTIFICATI
     conn = sqlite3.connect("storico.db")
     c = conn.cursor()
     c.execute("""
@@ -409,15 +296,18 @@ def init_db():
             data_inserimento TEXT
         )
     """)
-    c.execute("SELECT id FROM elementi_notificati")
-    _CACHE_IDS_NOTIFICATI = {row[0] for row in c.fetchall()}
     conn.commit()
     conn.close()
 
 
 def elemento_gia_notificato(identificativo):
     identificativo_norm = normalizza_url(identificativo) if identificativo.startswith('http') else identificativo
-    return identificativo_norm in _CACHE_IDS_NOTIFICATI
+    conn = sqlite3.connect("storico.db")
+    c = conn.cursor()
+    c.execute("SELECT id FROM elementi_notificati WHERE id = ?", (identificativo_norm,))
+    trovato = c.fetchone() is not None
+    conn.close()
+    return trovato
 
 
 def registra_elemento(identificativo, tipologia='bando'):
@@ -431,7 +321,6 @@ def registra_elemento(identificativo, tipologia='bando'):
     )
     conn.commit()
     conn.close()
-    _CACHE_IDS_NOTIFICATI.add(identificativo_norm)
 
 
 def notifiche_inviate_oggi():
@@ -589,10 +478,12 @@ def genera_card_grafica_fallback(titolo_box, etichetta_settore="EFFICIENZA & TRA
 
 def genera_immagine_social(prompt_immagine, titolo_box, etichetta_settore="EFFICIENZA ENERGETICA"):
     try:
-        client = get_genai_client()
+        client = genai.Client(api_key=GEMINI_API_KEY)
         prompt_completo = (
-            f"Editorial corporate 16:9 photo for an Italian energy efficiency company: {prompt_immagine}. "
-            f"Daylight, realistic, high resolution, strictly no text, no logos, no watermarks."
+            f"Generate an editorial corporate photograph (16:9 widescreen aspect ratio) for an Italian renewable energy "
+            f"and industrial energy efficiency company: {prompt_immagine}. "
+            f"Clean daylight industrial/commercial architectural photography, realistic lighting, high resolution, "
+            f"strictly no text, no words, no numbers, no logos, no watermarks."
         )
         response = client.models.generate_content(
             model="gemini-2.5-flash-image",
@@ -606,10 +497,10 @@ def genera_immagine_social(prompt_immagine, titolo_box, etichetta_settore="EFFIC
             for part in response.candidates[0].content.parts:
                 if part.inline_data and part.inline_data.data:
                     mime = part.inline_data.mime_type or "image/png"
-                    print("    [Immagine AI OK] Fotografia generata.")
+                    print("    [Immagine AI OK] Fotografia reale generata con gemini-2.5-flash-image.")
                     return part.inline_data.data, mime
     except Exception as e:
-        print(f"    [Immagine AI WARN] Uso card grafica EnerTekno di fallback ({str(e)[:120]})")
+        print(f"    [Immagine AI WARN] Uso card grafica EnerTekno di fallback ({e})")
 
     return genera_card_grafica_fallback(titolo_box, etichetta_settore), "image/png"
 
@@ -677,7 +568,7 @@ def invia_telegram(chat_id, testo, reply_markup=None):
         print("    [Telegram ERRORE] TELEGRAM_BOT_TOKEN assente nei Secrets.")
         return
 
-    url_api = "[https://api.telegram.org/bot](https://api.telegram.org/bot)" + TELEGRAM_BOT_TOKEN + "/sendMessage"
+    url_api = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage"
     payload = {
         "chat_id": chat_id,
         "text": testo,
@@ -708,10 +599,10 @@ def elabora_comandi_telegram_in_arrivo():
         return
 
     last_update_id = int(leggi_stato_bot("last_telegram_update_id", "0"))
-    url = "[https://api.telegram.org/bot](https://api.telegram.org/bot)" + TELEGRAM_BOT_TOKEN + f"/getUpdates?offset={last_update_id + 1}&timeout=3"
+    url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/getUpdates?offset={last_update_id + 1}&timeout=5"
 
     try:
-        r = requests.get(url, timeout=8)
+        r = requests.get(url, timeout=10)
         if r.status_code != 200:
             return
         aggiornamenti = r.json().get("result", [])
@@ -763,7 +654,7 @@ def elabora_comandi_telegram_in_arrivo():
                 testo_wa = quote(f"Salve Enertekno, vorrei supporto tecnico su una pratica Conto Termico: {g['titolo']}")
                 tastiera = {
                     "inline_keyboard": [
-                        [{"text": "💬 Richiedi Consulenza Pratica GSE", "url": "[https://wa.me/](https://wa.me/)" + WHATSAPP_NUMERO + "?text=" + testo_wa}]
+                        [{"text": "💬 Richiedi Consulenza Pratica GSE", "url": f"https://wa.me/{WHATSAPP_NUMERO}?text={testo_wa}"}]
                     ]
                 }
                 invia_telegram(chat_id, scheda_ct, reply_markup=tastiera)
@@ -783,146 +674,120 @@ def elabora_comandi_telegram_in_arrivo():
 
 
 # -------------------------------------------------------------
-# PRE-FILTRO LOCALE CON MOTIVO ESPLICITO
+# PRE-FILTRO LOCALE AMPLIATO
 # -------------------------------------------------------------
-def verifica_esclusione_titolo(titolo):
-    for rx in REGEX_ESCLUSIONE:
-        m = rx.search(titolo)
-        if m:
-            return m.group(0)
-    return None
-
-
 def ha_attinenza_stretta(titolo, testo):
-    esclusa = verifica_esclusione_titolo(titolo)
-    if esclusa:
-        return False, f"esclusa nel titolo: '{esclusa}'"
+    contenuto = (titolo + " " + testo).lower()
 
-    contenuto = titolo + " " + testo
-    if not any(rx.search(contenuto) for rx in REGEX_CORE):
-        return False, "nessuna keyword core energia"
+    if any(esclusa in contenuto for esclusa in PAROLE_ESCLUSIONE):
+        return False
 
-    if not any(rx.search(contenuto) for rx in REGEX_CONTESTO):
-        return False, "nessun contesto normativo/incentivo"
+    ha_tema_core = any(core in contenuto for core in PAROLE_CORE_ENERGIA)
+    if not ha_tema_core:
+        return False
 
-    return True, "ok"
+    ha_contesto = any(ctx in contenuto for ctx in PAROLE_CONTESTO_NORMATIVO)
+    return ha_contesto
 
 
 # -------------------------------------------------------------
-# RACCOLTA FONTI MAPPATE IN PARALLELO (SITI + RSS)
+# RACCOLTA FONTI MAPPATE (ISTITUZIONALI + TECNICHE + SETTORIALI)
 # -------------------------------------------------------------
-def _scarica_sito_prioritario(sito):
-    risultati = []
-    try:
-        r = requests.get(sito['url'], headers=HEADERS_HTTP, timeout=7)
-        soup = BeautifulSoup(r.text, 'html.parser')
-        trovati = 0
-        for a in soup.find_all('a', href=True):
-            href = a['href']
-            testo = a.get_text(strip=True)
-            if len(testo) <= 12:
-                continue
-            if verifica_esclusione_titolo(testo):
-                continue
-
-            stringa_controllo = (href + " " + testo).lower()
-            if any(k in stringa_controllo for k in [
-                'efficienza energetica', 'transizione energetica', 'bess',
-                'fotovolt', 'agrivoltaic', 'pompa di calore', 'pompe di calore',
-                'conto termico', 'accumulo', 'batterie', 'transizione 5.0',
-                'cer', 'diagnosi energetica', 'energivor', 'gasivor', 'csea',
-                'fer x', 'fer-x', 'ferx', 'aste gse', 'bollett',
-                'legge di bilancio', 'manovra', 'bando', 'contribut', 'voucher', 'incentiv'
-            ]):
-                if href.startswith('/'):
-                    href = urljoin(sito['url'], href)
-                elif not href.startswith('http'):
-                    continue
-
-                risultati.append({
-                    "id": href,
-                    "titolo": testo,
-                    "link": href,
-                    "fonte": sito['fonte']
-                })
-                trovati += 1
-                if trovati >= 6:
-                    break
-    except Exception:
-        pass
-    return risultati
-
-
-def _scarica_feed_rss(feed):
-    risultati = []
-    try:
-        r = requests.get(feed['url'], headers=HEADERS_HTTP, timeout=7)
-        dati = feedparser.parse(r.content)
-        for voce in dati.entries[:10]:
-            if hasattr(voce, 'link'):
-                risultati.append({
-                    "id": voce.link,
-                    "titolo": getattr(voce, 'title', 'Aggiornamento'),
-                    "link": voce.link,
-                    "fonte": feed['fonte']
-                })
-    except Exception:
-        pass
-    return risultati
-
-
 def estrai_novita_fonti():
-    siti_prioritari = [
-        {"url": "[https://www.gse.it/servizi-per-te/efficienza-energetica/conto-termico](https://www.gse.it/servizi-per-te/efficienza-energetica/conto-termico)", "fonte": "GSE - Conto Termico"},
-        {"url": "[https://www.gse.it/servizi-per-te/attuazione-misure-pnrr/transizione-5-0](https://www.gse.it/servizi-per-te/attuazione-misure-pnrr/transizione-5-0)", "fonte": "GSE - Transizione 5.0"},
-        {"url": "[https://www.gse.it/servizi-per-te/fonti-rinnovabili/fer-x-transitorio](https://www.gse.it/servizi-per-te/fonti-rinnovabili/fer-x-transitorio)", "fonte": "GSE - FER X"},
-        {"url": "[https://www.gse.it/media/avvisi](https://www.gse.it/media/avvisi)", "fonte": "GSE - Avvisi & Regole Operative"},
-        {"url": "[https://www.mase.gov.it/bandi](https://www.mase.gov.it/bandi)", "fonte": "MASE - Bandi & Decreti Energia"},
-        {"url": "[https://www.mimit.gov.it/it/notizie-stampa](https://www.mimit.gov.it/it/notizie-stampa)", "fonte": "MIMIT - Incentivi & Transizione Imprese"},
-        {"url": "[https://www.arera.it/atti-e-provvedimenti/delibere](https://www.arera.it/atti-e-provvedimenti/delibere)", "fonte": "ARERA - Normativa Tecnica & Reti"},
-        {"url": "[https://www.csea.it/](https://www.csea.it/)", "fonte": "CSEA - Energivore & Gasivore"},
-        {"url": "[https://www.incentivi.gov.it/it/catalogo](https://www.incentivi.gov.it/it/catalogo)", "fonte": "Incentivi.gov.it - Catalogo Nazionale"},
-        {"url": "[https://www.unioncamere.gov.it/comunicazione/primo-piano](https://www.unioncamere.gov.it/comunicazione/primo-piano)", "fonte": "Unioncamere - Bandi Voucher CCIAA"},
-        {"url": "[https://bur.regione.veneto.it/](https://bur.regione.veneto.it/)", "fonte": "BUR Regione Veneto"},
-        {"url": "[https://consultazioneburl.servizirl.it/](https://consultazioneburl.servizirl.it/)", "fonte": "BURL Regione Lombardia"},
-        {"url": "[https://bur.regione.emilia-romagna.it/](https://bur.regione.emilia-romagna.it/)", "fonte": "BURERT Emilia-Romagna"},
-        {"url": "[https://www.provincia.treviso.it/index.php/it/bandi-concorsi-e-avvisi/bandi-di-gara](https://www.provincia.treviso.it/index.php/it/bandi-concorsi-e-avvisi/bandi-di-gara)", "fonte": "Provincia di Treviso - Bandi"},
-        {"url": "[https://www.tb.camcom.gov.it/bandi-e-contributi/](https://www.tb.camcom.gov.it/bandi-e-contributi/)", "fonte": "CCIAA Treviso-Belluno"},
-        {"url": "[https://bandi.regione.veneto.it/](https://bandi.regione.veneto.it/)", "fonte": "Regione Veneto - Bandi"},
-        {"url": "[https://bandi.regione.lombardia.it/servizi/servizio/catalogo](https://bandi.regione.lombardia.it/servizi/servizio/catalogo)", "fonte": "Regione Lombardia - Bandi"},
-        {"url": "[https://imprese.regione.emilia-romagna.it/opportunita](https://imprese.regione.emilia-romagna.it/opportunita)", "fonte": "Regione Emilia-Romagna - Bandi"}
-    ]
-
-    feed_rss = [
-        {"url": "[https://www.mimit.gov.it/it/incentivi?format=feed&type=rss](https://www.mimit.gov.it/it/incentivi?format=feed&type=rss)", "fonte": "MIMIT - Incentivi"},
-        {"url": "[https://www.gse.it/_layouts/15/GSE_RSS/RSSNewsDati.aspx](https://www.gse.it/_layouts/15/GSE_RSS/RSSNewsDati.aspx)", "fonte": "GSE - News Operative"},
-        {"url": "[https://www.enea.it/it/stampa/news/RSS](https://www.enea.it/it/stampa/news/RSS)", "fonte": "ENEA - Efficienza Energetica"},
-        {"url": "[https://www.fiscooggi.it/rss.xml](https://www.fiscooggi.it/rss.xml)", "fonte": "Agenzia Entrate - FiscoOggi"},
-        {"url": "[https://www.gazzettaufficiale.it/rss/SG](https://www.gazzettaufficiale.it/rss/SG)", "fonte": "Gazzetta Ufficiale"},
-        {"url": "[https://www.qualenergia.it/feed/](https://www.qualenergia.it/feed/)", "fonte": "QualEnergia - Normativa & Mercato"},
-        {"url": "[https://www.rinnovabili.it/feed/](https://www.rinnovabili.it/feed/)", "fonte": "Rinnovabili.it - Transizione & BESS"},
-        {"url": "[https://www.canaleenergia.com/feed/](https://www.canaleenergia.com/feed/)", "fonte": "Canale Energia - Mercato & Reti"},
-        {"url": "[https://fire-italia.org/feed/](https://fire-italia.org/feed/)", "fonte": "FIRE - Energy Management & Energivore"},
-        {"url": "[https://www.italiasolare.eu/feed/](https://www.italiasolare.eu/feed/)", "fonte": "Italia Solare - Fotovoltaico & Accumulo"},
-        {"url": "[https://www.edilportale.com/rss/news.xml](https://www.edilportale.com/rss/news.xml)", "fonte": "Edilportale - Impianti & Conto Termico"},
-        {"url": "[https://www.foodweb.it/feed/](https://www.foodweb.it/feed/)", "fonte": "Settore Agroalimentare - FoodWeb"},
-        {"url": "[https://www.tecnelab.it/feed/](https://www.tecnelab.it/feed/)", "fonte": "Settore Manifatturiero & Meccanica - Tecnelab"},
-        {"url": "[https://www.plastix.it/feed/](https://www.plastix.it/feed/)", "fonte": "Settore Plastica & Gomma - Plastix"},
-        {"url": "[https://www.logisticamente.it/feed/](https://www.logisticamente.it/feed/)", "fonte": "Settore Logistica & Freddo - Logisticamente"},
-        {"url": "[https://www.ttgitalia.com/feed/](https://www.ttgitalia.com/feed/)", "fonte": "Settore Hotel & Hospitality - TTG"}
-    ]
-
     novita_prioritarie = []
     novita_secondarie = []
 
-    with ThreadPoolExecutor(max_workers=MAX_WORKERS_RETE) as executor:
-        fut_siti = [executor.submit(_scarica_sito_prioritario, s) for s in siti_prioritari]
-        fut_rss = [executor.submit(_scarica_feed_rss, f) for f in feed_rss]
+    siti_prioritari = [
+        {"url": "https://www.gse.it/servizi-per-te/efficienza-energetica/conto-termico", "fonte": "GSE - Conto Termico"},
+        {"url": "https://www.gse.it/servizi-per-te/attuazione-misure-pnrr/transizione-5-0", "fonte": "GSE - Transizione 5.0"},
+        {"url": "https://www.gse.it/servizi-per-te/fonti-rinnovabili/fer-x-transitorio", "fonte": "GSE - FER X"},
+        {"url": "https://www.gse.it/media/avvisi", "fonte": "GSE - Avvisi & Regole Operative"},
+        {"url": "https://www.mase.gov.it/bandi", "fonte": "MASE - Bandi & Decreti Energia"},
+        {"url": "https://www.mimit.gov.it/it/notizie-stampa", "fonte": "MIMIT - Incentivi & Transizione Imprese"},
+        {"url": "https://www.arera.it/atti-e-provvedimenti/delibere", "fonte": "ARERA - Normativa Tecnica & Reti"},
+        {"url": "https://www.csea.it/", "fonte": "CSEA - Energivore & Gasivore"},
+        {"url": "https://www.incentivi.gov.it/it/catalogo", "fonte": "Incentivi.gov.it - Catalogo Nazionale"},
+        {"url": "https://www.unioncamere.gov.it/comunicazione/primo-piano", "fonte": "Unioncamere - Bandi Voucher CCIAA"},
+        {"url": "https://bur.regione.veneto.it/", "fonte": "BUR Regione Veneto"},
+        {"url": "https://consultazioneburl.servizirl.it/", "fonte": "BURL Regione Lombardia"},
+        {"url": "https://bur.regione.emilia-romagna.it/", "fonte": "BURERT Emilia-Romagna"},
+        {"url": "https://www.provincia.treviso.it/index.php/it/bandi-concorsi-e-avvisi/bandi-di-gara", "fonte": "Provincia di Treviso - Bandi"},
+        {"url": "https://www.tb.camcom.gov.it/bandi-e-contributi/", "fonte": "CCIAA Treviso-Belluno"},
+        {"url": "https://bandi.regione.veneto.it/", "fonte": "Regione Veneto - Bandi"},
+        {"url": "https://bandi.regione.lombardia.it/servizi/servizio/catalogo", "fonte": "Regione Lombardia - Bandi"},
+        {"url": "https://imprese.regione.emilia-romagna.it/opportunita", "fonte": "Regione Emilia-Romagna - Bandi"}
+    ]
 
-        for f in as_completed(fut_siti):
-            novita_prioritarie.extend(f.result())
-        for f in as_completed(fut_rss):
-            novita_secondarie.extend(f.result())
+    for sito in siti_prioritari:
+        try:
+            r = requests.get(sito['url'], headers={'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)'}, timeout=10)
+            soup = BeautifulSoup(r.text, 'html.parser')
+            trovati = 0
+            for a in soup.find_all('a', href=True):
+                href = a['href']
+                testo = a.get_text(strip=True)
+                stringa_controllo = (href + " " + testo).lower()
+
+                if any(ex in stringa_controllo for ex in PAROLE_ESCLUSIONE):
+                    continue
+
+                if len(testo) > 12 and any(k in stringa_controllo for k in [
+                    'efficienza energetica', 'transizione energetica', 'bess',
+                    'fotovolt', 'agrivoltaic', 'pompa di calore', 'pompe di calore',
+                    'conto termico', 'accumulo', 'batterie', 'transizione 5.0',
+                    'cer', 'diagnosi energetica', 'energivor', 'gasivor', 'csea',
+                    'fer x', 'fer-x', 'ferx', 'aste gse', 'bollett',
+                    'legge di bilancio', 'manovra', 'bando', 'contribut', 'voucher', 'incentiv'
+                ]):
+                    if href.startswith('/'):
+                        href = urljoin(sito['url'], href)
+                    elif not href.startswith('http'):
+                        continue
+
+                    novita_prioritarie.append({
+                        "id": href,
+                        "titolo": testo,
+                        "link": href,
+                        "fonte": sito['fonte']
+                    })
+                    trovati += 1
+                    if trovati >= 6:
+                        break
+        except Exception:
+            pass
+
+    feed_rss = [
+        {"url": "https://www.mimit.gov.it/it/incentivi?format=feed&type=rss", "fonte": "MIMIT - Incentivi"},
+        {"url": "https://www.gse.it/_layouts/15/GSE_RSS/RSSNewsDati.aspx", "fonte": "GSE - News Operative"},
+        {"url": "https://www.enea.it/it/stampa/news/RSS", "fonte": "ENEA - Efficienza Energetica"},
+        {"url": "https://www.fiscooggi.it/rss.xml", "fonte": "Agenzia Entrate - FiscoOggi"},
+        {"url": "https://www.gazzettaufficiale.it/rss/SG", "fonte": "Gazzetta Ufficiale"},
+        {"url": "https://www.qualenergia.it/feed/", "fonte": "QualEnergia - Normativa & Mercato"},
+        {"url": "https://www.rinnovabili.it/feed/", "fonte": "Rinnovabili.it - Transizione & BESS"},
+        {"url": "https://www.canaleenergia.com/feed/", "fonte": "Canale Energia - Mercato & Reti"},
+        {"url": "https://fire-italia.org/feed/", "fonte": "FIRE - Energy Management & Energivore"},
+        {"url": "https://www.italiasolare.eu/feed/", "fonte": "Italia Solare - Fotovoltaico & Accumulo"},
+        {"url": "https://www.edilportale.com/rss/news.xml", "fonte": "Edilportale - Impianti & Conto Termico"},
+        {"url": "https://www.foodweb.it/feed/", "fonte": "Settore Agroalimentare - FoodWeb"},
+        {"url": "https://www.tecnelab.it/feed/", "fonte": "Settore Manifatturiero & Meccanica - Tecnelab"},
+        {"url": "https://www.plastix.it/feed/", "fonte": "Settore Plastica & Gomma - Plastix"},
+        {"url": "https://www.logisticamente.it/feed/", "fonte": "Settore Logistica & Freddo - Logisticamente"},
+        {"url": "https://www.ttgitalia.com/feed/", "fonte": "Settore Hotel & Hospitality - TTG"}
+    ]
+
+    for feed in feed_rss:
+        try:
+            dati = feedparser.parse(feed['url'])
+            for voce in dati.entries[:10]:
+                if hasattr(voce, 'link'):
+                    novita_secondarie.append({
+                        "id": voce.link,
+                        "titolo": getattr(voce, 'title', 'Aggiornamento'),
+                        "link": voce.link,
+                        "fonte": feed['fonte']
+                    })
+        except Exception:
+            pass
 
     random.shuffle(novita_secondarie)
     return novita_prioritarie + novita_secondarie
@@ -936,7 +801,7 @@ def scarica_primo_pdf(allegati, max_bytes=4 * 1024 * 1024):
         url_file = doc.get("url", "")
         if url_file.lower().endswith(".pdf") or "pdf" in url_file.lower():
             try:
-                r = requests.get(url_file, headers=HEADERS_HTTP, stream=True, timeout=10)
+                r = requests.get(url_file, headers={'User-Agent': 'Mozilla/5.0'}, stream=True, timeout=12)
                 if r.status_code == 200:
                     contenuto = bytearray()
                     for chunk in r.iter_content(chunk_size=65536):
@@ -951,7 +816,7 @@ def scarica_primo_pdf(allegati, max_bytes=4 * 1024 * 1024):
 
 def analizza_pagina(url):
     try:
-        r = requests.get(url, headers=HEADERS_HTTP, timeout=7)
+        r = requests.get(url, headers={'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)'}, timeout=10)
         soup = BeautifulSoup(r.text, 'html.parser')
 
         allegati = []
@@ -967,80 +832,157 @@ def analizza_pagina(url):
             s.extract()
 
         testo = " ".join(soup.stripped_strings)
-        return testo[:MAX_CARATTERI_GENERAZIONE], allegati[:4]
+        return testo[:15000], allegati[:4]
     except Exception:
         return "", []
 
 
 # -------------------------------------------------------------
-# FASE 1: TRIAGE LEGGERO (gemini-3.5-flash-lite, 500 RPD)
+# VALUTAZIONE AI RIGOROSA + PUNTEGGIO TENDENZA + SCHEDE TELEGRAM
 # -------------------------------------------------------------
-def valuta_rilevanza_veloce(titolo, fonte, testo):
-    estratto = testo[:MAX_CARATTERI_TRIAGE]
-    prompt = f"""Valuta pertinenza B2B per Enertekno (efficienza/transizione energetica, FV, agrivoltaico, FER X, BESS, pompe di calore, Conto Termico 2.0/3.0, Transizione 5.0, CER, diagnosi UNI CEI EN 16247, energivore/gasivore CSEA/ENEA, DL Bollette, sgravi/bandi/incentivi energia, norme CEI/UNI/GSE/ARERA).
-Escludi: premi, fiere, webinar, convegni, infrastrutture pubbliche (strade/ferrovie/porti/acquedotti), politica/cronaca generica.
-Score 1-100: 90-100 bandi nazionali/decreti GSE-ARERA-CSEA/caro bollette; 75-89 bandi regionali/BESS/diagnosi; 50-74 analisi tecniche utili; <50 marginale.
-Fonte: {fonte} | Titolo: {titolo}
-Testo: {estratto}
-Rispondi SOLO JSON: {{"pertinente": true/false, "punteggio_tendenza": 0-100}}"""
-    return _chiama_gemini_json([prompt], MODELLI_TRIAGE, max_output_tokens=120, fase="TRIAGE")
-
-
-# -------------------------------------------------------------
-# FASE 2: GENERAZIONE COMPLETA (gemini-3.8-flash -> fallback)
-# -------------------------------------------------------------
-def genera_contenuti_completi(titolo, fonte, testo, allegati):
+def valuta_documento_con_ai(titolo, fonte, testo, allegati):
     pdf_bytes, nome_pdf = scarica_primo_pdf(allegati)
-    settore_oggi = random.choice(SETTORI_VERTICALI)
-    elenco_settori = "; ".join(SETTORI_VERTICALI)
+    elenco_settori = "\n".join(f"  - {s}" for s in SETTORI_VERTICALI)
+    settore_suggerito_oggi = random.choice(SETTORI_VERTICALI)
 
-    prompt = f"""Direttore Tecnico/Commerciale Enertekno ({NOME_EGE}, {CERTIFICAZIONE_EGE}).
-Produci schede white-label (MAI citare testate/blog terzi) e post social per clienti e tecnici.
-Fonte interna (non citare): {fonte}
-Titolo: {titolo}
-Allegati: {json.dumps(allegati)}
-Testo: {testo[:MAX_CARATTERI_GENERAZIONE]}
+    prompt = f"""
+    Sei il Direttore Tecnico e Commerciale di Enertekno ({NOME_EGE}, {CERTIFICAZIONE_EGE} — consulenza energetica, fotovoltaico, agrivoltaico, FER X, BESS, pompe di calore, Conto Termico, Transizione 5.0, diagnosi energetiche e pratiche imprese energivore/gasivore).
+    Il tuo obiettivo su Telegram, LinkedIn e Facebook è:
+1. Fornire schede tecniche e commerciali proprietarie, autorevoli e immediatamente azionabili (senza mai citare testate giornalistiche o blog come fonte).
+2. Attirare potenziali clienti (imprenditori, direttori di stabilimento, amministratori di condominio) e stimolare il confronto tecnico con Energy Manager, progettisti e installatori.
 
-Settori Enertekno: {elenco_settori}.
-Regole Telegram:
-- Vietato "N/A", "Non applicabile" o campi vuoti. Ometti canali non pertinenti da "schede" (solo residenziale -> INSTALLATORI, PROFESSIONISTI; imprese/FV/BESS/FER X/CT/DL Bollette -> PMI, INSTALLATORI, PROFESSIONISTI; PA -> ENTI).
-- "tipo_scheda": "BANDO_INCENTIVO" (se bando/decreto/asta/scadenza) o "APPROFONDIMENTO_TECNICO" (se norma/analisi/mercato, valorizzando comunque impatto e azione).
-- Estrai numeri, %, kW/MWh e tempistiche. 3 hashtag pertinenti.
+    Fonte interna (solo per tua analisi, NON citarla nei testi): {fonte}
+    Titolo: {titolo}
+    Allegati: {json.dumps(allegati)}
+    Testo:
+    {testo}
 
-Regole Social (ZERO link esterni):
-- Verticalizza sul settore pertinente oppure su: "{settore_oggi}".
-- linkedin_post (max 1150 car.): gancio economico/operativo, 3 bullet con numeri, domanda aperta finale, firma "Analisi a cura di {NOME_EGE} — Desk Tecnico EnerTekno | EGE UNI CEI 11339." + 4 hashtag.
-- facebook_post (max 950 car.): divulgativo tecnico, bullet concreti, domanda + invito a commentare o scrivere su WhatsApp {WHATSAPP_DISPLAY}.
-- image_prompt: max 25 parole in inglese, foto realistica coerente, senza testo/loghi.
+    SETTORI VERTICALI DI RIFERIMENTO ENERTEKNO:
+{elenco_settori}
 
-Restituisci SOLO JSON con questa struttura (includendo in "schede" solo i canali pertinenti):
-{{
-  "pertinente": true,
-  "tipo_scheda": "BANDO_INCENTIVO"|"APPROFONDIMENTO_TECNICO",
-  "categoria": "ANTICIPAZIONE_MANOVRA"|"INCENTIVO_IMPRESE"|"INCENTIVO_PRIVATI_FAMIGLIE"|"PROCEDURA_CONTO_TERMICO_NORMATIVA",
-  "settori_coinvolti": "...",
-  "settore_badge": "max 28 caratteri",
-  "titolo_efficace": "TITOLO MAIUSCOLO OPERATIVO",
-  "hashtag_telegram": ["#EnerTekno", "#Tema1", "#Tema2"],
-  "image_prompt": "...",
-  "linkedin_post": "...",
-  "facebook_post": "...",
-  "schede": {{
-    "PMI": {{"settori_target":"","sintesi_vantaggio":"","esempio_rientro":"","chi_accede_in_chiaro":"","come_funziona_sportello":"","cosa_fare_ora":""}},
-    "INSTALLATORI": {{"opportunita_cantieri":"","procedure_adempimenti_ct":"","leva_consulenza":"","scadenza":""}},
-    "PROFESSIONISTI": {{"quadro_normativo":"","perizie_asseverazioni":"","cumulo_incentivi":"","scadenza":""}},
-    "ENTI": {{"opportunita_pa":"","azione_rup":"","scadenza":""}}
-  }},
-  "documenti_utili": [{{"nome":"","url":"https://..."}}]
-}}"""
+    CRITERI TASSATIVI DI AMMISSIONE (SE NON RIENTRA QUI, RISPONDI {{"pertinente": false}}):
+1. TEMI AMMESSI:
+  - Efficienza energetica (inclusa efficienza energetica nei processi produttivi / industriali).
+  - Transizione energetica (Transizione 5.0, CER / Comunità Energetiche Rinnovabili, autoconsumo diffuso).
+  - FER X (decreto FER X transitorio e definitivo, aste GSE, tariffe incentivanti per fotovoltaico, agrivoltaico e rinnovabili).
+  - BESS (sistemi di accumulo elettrochimico / batterie).
+  - Fotovoltaico, Agrivoltaico e Pompe di calore.
+  - Conto Termico (2.0 / 3.0) e relative procedure/adempimenti GSE.
+  - Imprese Energivore / Gasivore (elenchi CSEA, condizionalità green D.M. 256/2024, Diagnosi Energetiche D.Lgs. 102/2014 / UNI CEI EN 16247 / ENEA).
+  - DL Bollette, caro energia, sgravi oneri di sistema, bandi, incentivi, interpelli fiscali e normative tecniche di riferimento (CEI, UNI, GSE, ENEA, ARERA, CSEA).
+  - Legge di Bilancio / Manovra: SOLO nella parte dedicata agli aiuti/detrazioni/incentivi alle imprese e ai cittadini/famiglie in materia di efficienza energetica, transizione energetica, pompe di calore, fotovoltaico, BESS.
+2. ESCLUSIONE ASSOLUTA (pertinente: false):
+  - Premi, concorsi a premi, giurie, convegni, webinar, fiere, tavole rotonde o eventi promozionali privi di incentivi/bandi o regole operative.
+  - Infrastrutture pubbliche (strade, ponti, ferrovie, porti, aeroporti, dighe, acquedotti, trasporto pubblico, lavori stradali).
+  - Notizie politiche generiche, cronaca, geopolitica o temi ambientali privi di risvolti impiantistici, normativi o agevolativi.
 
-    parti = []
+    PUNTEGGIO DI TENDENZA E URGENZA B2B (`punteggio_tendenza` da 1 a 100):
+    Assegna un punteggio intero da 1 a 100 in base all'attrattività e attualità della notizia per un post LinkedIn/Facebook oggi:
+    - 90–100: Apertura/chiusura imminente di bandi nazionali ad alta dotazione (es. Conto Termico 3.0, Transizione 5.0, FER X, Agrisolare), nuovi decreti/circolari GSE-ARERA-CSEA appena pubblicati o variazioni forti sui costi energia/bollette imprese.
+    - 75–89: Bandi regionali/camerali attivi con fondo perduto rilevante, chiarimenti operativi su diagnosi energetiche, BESS industriale o sgravi energivori.
+    - 50–74: Approfondimenti tecnici, dati di mercato o aggiornamenti normativi di medio interesse senza scadenza immediata.
+    - Sotto 50: Notizie marginali o poco rilevanti per i decisori aziendali.
+
+    REGOLE FONDAMENTALI PER LE SCHEDE TELEGRAM (ANTI-N/A E WHITE-LABEL):
+1. DIVIETO ASSOLUTO DI "N/A" O CAMPI VUOTI:
+  - Non scrivere MAI "N/A", "Non applicabile", "Non disponibile" o simili.
+  - Se un canale non è destinatario pertinente dell'articolo (ad esempio: articolo solo per residenziale/condomini -> NON riguarda le PMI), **OMETTI COMPLETAMENTE** la chiave `"PMI"` dall'oggetto `"schede"`.
+  - Smistamento canali:
+    - Solo PRIVATI / CONDOMINI / RESIDENZIALE: includi SOLO `"INSTALLATORI"` e `"PROFESSIONISTI"`.
+    - IMPRESE / INDUSTRIA / ENERGIVORE / FER X / DL BOLLETTE / CONTO TERMICO: includi `"PMI"`, `"INSTALLATORI"`, `"PROFESSIONISTI"`.
+    - Specificatamente per PUBBLICA AMMINISTRAZIONE (edifici pubblici): includi `"ENTI"`.
+2. DISTINZIONE TRA BANDO E NOTA TECNICA (`tipo_scheda`):
+  - Se l'articolo riguarda un **bando, incentivo, decreto attuativo, asta GSE o scadenza fiscale/normativa** con requisiti e termini: imposta `"tipo_scheda": "BANDO_INCENTIVO"`.
+  - Se l'articolo è un **approfondimento tecnico, norma CEI/UNI, indagine sui consumi o analisi di mercato/prezzi energia** senza sportello/scadenza: imposta `"tipo_scheda": "APPROFONDIMENTO_TECNICO"`. In questo caso valorizza comunque tutti i campi della scheda in chiave consulenziale (cosa emerge dai dati, impatto sugli impianti/bollette, azione tecnica consigliata da Enertekno), senza mai lasciare campi vuoti.
+3. STILE E HASHTAG:
+  - Tono diretto da Desk Tecnico EnerTekno. Estrai sempre numeri concreti, percentuali, soglie kW/MWh e tempistiche.
+  - Genera 3 hashtag pertinenti al tema reale (es. `["#EnerTekno", "#FERX", "#FotovoltaicoIndustriale"]` oppure `["#EnerTekno", "#PompeDiCalore", "#EfficienzaTermica"]`).
+
+    REGOLE PER I POST SOCIAL (LINKEDIN & FACEBOOK):
+- VERTICALIZZAZIONE SU UN SINGOLO SETTORE:
+  - Se la notizia riguarda già un settore preciso (es. Agroalimentare, Plastica, Logistica, Hotel, Condomini), verticalizza su quel comparto.
+  - Se la notizia è trasversale (es. Conto Termico, FER X, BESS, DL Bollette, CER), cala l'applicazione pratica esclusivamente su: "{settore_suggerito_oggi}", citando macchinari e criticità energetiche reali di quel settore.
+- LINKEDIN_POST (max 1.150 caratteri): Gancio forte sull'impatto economico/operativo, 3 punti elenco con numeri e dettagli tecnici (profili di carico, cumulabilità, requisiti GSE/ENEA), ZERO link esterni, domanda aperta finale rivolta sia a imprenditori sia a Energy Manager/tecnici, chiudi con la firma breve *"Analisi a cura di {NOME_EGE} — Desk Tecnico EnerTekno | EGE UNI CEI 11339."* seguita da 4 hashtag pertinenti.
+- FACEBOOK_POST (max 950 caratteri): Post divulgativo ad alto valore tecnico, punti elenco concreti, ZERO link esterni, domanda diretta + invito a commentare o scrivere su WhatsApp al {WHATSAPP_DISPLAY}.
+- IMAGE_PROMPT: Descrizione fotografica in inglese (max 25 parole) coerente con il settore scelto, senza testo o loghi.
+
+    Compila il JSON restituendo in `"schede"` ESCLUSIVAMENTE i canali realmente pertinenti:
+    {{
+      "pertinente": true,
+      "punteggio_tendenza": 85,
+      "tipo_scheda": "BANDO_INCENTIVO" oppure "APPROFONDIMENTO_TECNICO",
+      "categoria": "ANTICIPAZIONE_MANOVRA" oppure "INCENTIVO_IMPRESE" oppure "INCENTIVO_PRIVATI_FAMIGLIE" oppure "PROCEDURA_CONTO_TERMICO_NORMATIVA",
+      "settori_coinvolti": "Settore specifico",
+      "settore_badge": "Etichetta breve max 28 caratteri per la grafica",
+      "titolo_efficace": "TITOLO BREVE IN MAIUSCOLO CHIARO E OPERATIVO",
+      "hashtag_telegram": ["#EnerTekno", "#Tema1", "#Tema2"],
+      "image_prompt": "Descrizione fotografica in inglese",
+      "linkedin_post": "Testo completo post LinkedIn senza link",
+      "facebook_post": "Testo completo post Facebook senza link",
+      "schede": {{
+        "PMI": {{
+          "settori_target": "Settore e lavorazioni coinvolte",
+          "sintesi_vantaggio": "Cosa prevede la misura o cosa emerge dall'analisi tecnica (con numeri)",
+          "esempio_rientro": "Impatto economico stimato, risparmio in bolletta o ROI impiantistico",
+          "chi_accede_in_chiaro": "Destinatari o tipologia di impianti/aziende interessate",
+          "come_funziona_sportello": "Iter operativo, regole GSE/ENEA o tempistiche di riferimento",
+          "cosa_fare_ora": "Azione pratica consigliata subito dal Desk Enertekno"
+        }},
+        "INSTALLATORI": {{
+          "opportunita_cantieri": "Tecnologie coinvolte (Pompe di calore, Fotovoltaico, BESS, recupero termico) e tipologia clienti",
+          "procedure_adempimenti_ct": "Dettaglio pratico su procedure, vincoli tecnici, norme CEI/UNI o adempimenti GSE/ENEA",
+          "leva_consulenza": "Come sfruttare questa leva commerciale e affidare la pratica al Desk Tecnico Enertekno",
+          "scadenza": "Tempistiche operative o finestra di intervento"
+        }},
+        "PROFESSIONISTI": {{
+          "quadro_normativo": "Riferimenti normativi e tecnici (Decreti, Regole GSE, Delibere ARERA, CSEA, Norme CEI/UNI)",
+          "perizie_asseverazioni": "Requisiti di diagnosi energetica, APE, profili di carico o asseverazioni",
+          "cumulo_incentivi": "Regole di cumulabilità, compatibilità o vincoli progettuali",
+          "scadenza": "Scadenze o entrata in vigore"
+        }},
+        "ENTI": {{
+          "opportunita_pa": "Misura o indicazione tecnica per edifici pubblici",
+          "azione_rup": "Adempimenti per l'Ufficio Tecnico e RUP",
+          "scadenza": "Scadenza o tempistiche"
+        }}
+      }},
+      "documenti_utili": [{{"nome": "Nome file ufficiale", "url": "https://..."}}]
+    }}
+    """
+
+    client = genai.Client(api_key=GEMINI_API_KEY)
+
+    parti_contenuto = []
     if pdf_bytes:
-        parti.append(types.Part.from_bytes(data=pdf_bytes, mime_type="application/pdf"))
-        prompt += f"\n[Priorità ai requisiti del PDF '{nome_pdf}']"
-    parti.append(prompt)
+        parti_contenuto.append(types.Part.from_bytes(data=pdf_bytes, mime_type="application/pdf"))
+        prompt += f"\n[Nota: analizza con priorità i requisiti tecnici del PDF '{nome_pdf}']"
+    parti_contenuto.append(prompt)
 
-    return _chiama_gemini_json(parti, MODELLI_GENERAZIONE, max_output_tokens=2500, fase="GENERAZIONE")
+    for mod in MODELLI_DISPONIBILI:
+        for tentativo in range(2):
+            try:
+                print(f"    [AI] Valutazione verticale con {mod}...")
+                response = client.models.generate_content(
+                    model=mod,
+                    contents=parti_contenuto,
+                    config=types.GenerateContentConfig(response_mime_type="application/json"),
+                )
+                raw_text = response.text.strip()
+                time.sleep(6)
+                return json.loads(raw_text)
+            except Exception as e:
+                err = str(e)
+                print(f"    [AI ERRORE {mod}] {err}")
+                if "503" in err or "UNAVAILABLE" in err:
+                    time.sleep(10)
+                    continue
+                elif "429" in err or "quota" in err.lower():
+                    time.sleep(20)
+                    break
+                else:
+                    break
+
+    return {"pertinente": False, "errore_api": True}
 
 
 # -------------------------------------------------------------
@@ -1114,7 +1056,7 @@ def inoltra_a_canali(dati, url_fonte, fonte_originale=""):
             testo_wa_ek = quote(f"Salve Enertekno, vorrei una verifica tecnica per: {titolo_box}")
             tastiera_ek = {
                 "inline_keyboard": [
-                    [{"text": "💬 Richiedi Valutazione EnerTekno", "url": "[https://wa.me/](https://wa.me/)" + WHATSAPP_NUMERO + "?text=" + testo_wa_ek}]
+                    [{"text": "💬 Richiedi Valutazione EnerTekno", "url": f"https://wa.me/{WHATSAPP_NUMERO}?text={testo_wa_ek}"}]
                 ]
             }
             invia_telegram(CANALI["PMI_ENERTEKNO"], msg_ek, reply_markup=tastiera_ek)
@@ -1127,7 +1069,7 @@ def inoltra_a_canali(dati, url_fonte, fonte_originale=""):
         s = schede["PMI"]
         if scheda_valida(s, ["sintesi_vantaggio", "esempio_rientro", "cosa_fare_ora"]):
             blocchi_oa = [
-                "🏢 *OBIETTIVO AMBIENTE | SPORTELLO ENERGIA*\n\n",
+                f"🏢 *OBIETTIVO AMBIENTE | SPORTELLO ENERGIA*\n\n",
                 f"⚡ *{titolo_box}*\n\n",
                 avviso_bozza
             ]
@@ -1148,7 +1090,7 @@ def inoltra_a_canali(dati, url_fonte, fonte_originale=""):
             testo_wa_oa = quote(f"Salve Obiettivo Ambiente, vorrei supporto tecnico per: {titolo_box}")
             tastiera_oa = {
                 "inline_keyboard": [
-                    [{"text": "💬 Chiedi al Desk Energia", "url": "[https://wa.me/](https://wa.me/)" + WHATSAPP_NUMERO + "?text=" + testo_wa_oa}]
+                    [{"text": "💬 Chiedi al Desk Energia", "url": f"https://wa.me/{WHATSAPP_NUMERO}?text={testo_wa_oa}"}]
                 ]
             }
             invia_telegram(CANALI["OBIETTIVO_AMBIENTE"], msg_oa, reply_markup=tastiera_oa)
@@ -1158,7 +1100,7 @@ def inoltra_a_canali(dati, url_fonte, fonte_originale=""):
         s = schede["INSTALLATORI"]
         if scheda_valida(s, ["opportunita_cantieri", "procedure_adempimenti_ct", "leva_consulenza"]):
             blocchi_inst = [
-                "🔧 *DESK INSTALLATORI | PROCEDURE & CANTIERI*\n\n",
+                f"🔧 *DESK INSTALLATORI | PROCEDURE & CANTIERI*\n\n",
                 f"📌 *{titolo_box}*\n\n",
                 avviso_bozza
             ]
@@ -1178,7 +1120,7 @@ def inoltra_a_canali(dati, url_fonte, fonte_originale=""):
             testo_wa_inst = quote(f"Salve Enertekno, vorrei supporto tecnico/pratiche per: {titolo_box}")
             tastiera_inst = {
                 "inline_keyboard": [
-                    [{"text": "💬 Consulenza Pratica GSE / ENEA", "url": "[https://wa.me/](https://wa.me/)" + WHATSAPP_NUMERO + "?text=" + testo_wa_inst}]
+                    [{"text": "💬 Consulenza Pratica GSE / ENEA", "url": f"https://wa.me/{WHATSAPP_NUMERO}?text={testo_wa_inst}"}]
                 ]
             }
             invia_telegram(CANALI["INSTALLATORI"], msg_inst, reply_markup=tastiera_inst)
@@ -1191,7 +1133,7 @@ def inoltra_a_canali(dati, url_fonte, fonte_originale=""):
         s = schede["PROFESSIONISTI"]
         if scheda_valida(s, ["quadro_normativo", "perizie_asseverazioni"]):
             blocchi_prof = [
-                "📐 *DESK TECNICO | NORMATIVA & PROGETTAZIONE*\n\n",
+                f"📐 *DESK TECNICO | NORMATIVA & PROGETTAZIONE*\n\n",
                 f"📌 *{titolo_box}*\n\n",
                 avviso_bozza
             ]
@@ -1211,7 +1153,7 @@ def inoltra_a_canali(dati, url_fonte, fonte_originale=""):
             testo_wa_prof = quote(f"Salve Enertekno, vorrei confrontarmi sugli aspetti tecnici di: {titolo_box}")
             tastiera_prof = {
                 "inline_keyboard": [
-                    [{"text": "💬 Confronto con il Desk Tecnico", "url": "[https://wa.me/](https://wa.me/)" + WHATSAPP_NUMERO + "?text=" + testo_wa_prof}]
+                    [{"text": "💬 Confronto con il Desk Tecnico", "url": f"https://wa.me/{WHATSAPP_NUMERO}?text={testo_wa_prof}"}]
                 ]
             }
             invia_telegram(CANALI["PROFESSIONISTI"], msg_prof, reply_markup=tastiera_prof)
@@ -1223,7 +1165,7 @@ def inoltra_a_canali(dati, url_fonte, fonte_originale=""):
         s = schede["ENTI"]
         if scheda_valida(s, ["opportunita_pa", "azione_rup"]):
             blocchi_enti = [
-                "🏛 *DESK PA | EFFICIENZA EDIFICI PUBBLICI*\n\n",
+                f"🏛 *DESK PA | EFFICIENZA EDIFICI PUBBLICI*\n\n",
                 f"📌 *{titolo_box}*\n\n",
                 avviso_bozza
             ]
@@ -1242,7 +1184,7 @@ def inoltra_a_canali(dati, url_fonte, fonte_originale=""):
             testo_wa_enti = quote(f"Salve Enertekno, chiediamo supporto RUP per: {titolo_box}")
             tastiera_enti = {
                 "inline_keyboard": [
-                    [{"text": "💬 Assistenza RUP WhatsApp", "url": "[https://wa.me/](https://wa.me/)" + WHATSAPP_NUMERO + "?text=" + testo_wa_enti}]
+                    [{"text": "💬 Assistenza RUP WhatsApp", "url": f"https://wa.me/{WHATSAPP_NUMERO}?text={testo_wa_enti}"}]
                 ]
             }
             invia_telegram(CANALI["ENTI"], msg_enti, reply_markup=tastiera_enti)
@@ -1465,7 +1407,7 @@ def pubblica_bozza_wordpress(dati, img_bytes=None, mime_type="image/png", stato_
     risposta_faq_3 = f"{azione} Contatta il Desk Tecnico EnerTekno ({NOME_EGE}) su WhatsApp al {WHATSAPP_DISPLAY}."
 
     schema_faq = {
-        "@context": "[https://schema.org](https://schema.org)",
+        "@context": "https://schema.org",
         "@type": "FAQPage",
         "mainEntity": [
             {
@@ -1486,7 +1428,6 @@ def pubblica_bozza_wordpress(dati, img_bytes=None, mime_type="image/png", stato_
         ]
     }
 
-    wa_link = "[https://wa.me/](https://wa.me/)" + WHATSAPP_NUMERO
     html_articolo = f"""
 <div style="background-color:#ffffff; color:#1e293b; font-size:16px; line-height:1.75; max-width:860px; margin:0 auto; padding:10px 4px;">
   
@@ -1539,7 +1480,7 @@ def pubblica_bozza_wordpress(dati, img_bytes=None, mime_type="image/png", stato_
 
     <div style="background-color:#062834; color:#ffffff; padding:14px 18px; border-radius:8px; font-size:15px;">
       <strong style="color:#10E3B2;">Contatto diretto Desk Tecnico EnerTekno:</strong> 
-      <a href="{wa_link}" style="color:#ffffff; font-weight:700; text-decoration:underline;">WhatsApp {WHATSAPP_DISPLAY}</a>
+      <a href="https://wa.me/{WHATSAPP_NUMERO}" style="color:#ffffff; font-weight:700; text-decoration:underline;">WhatsApp {WHATSAPP_DISPLAY}</a>
     </div>
   </div>
 </div>
@@ -1591,7 +1532,7 @@ def ottieni_linkedin_urn(headers):
     if LINKEDIN_PERSON_URN:
         return LINKEDIN_PERSON_URN
     try:
-        resp = requests.get("[https://api.linkedin.com/v2/userinfo](https://api.linkedin.com/v2/userinfo)", headers=headers, timeout=15)
+        resp = requests.get("https://api.linkedin.com/v2/userinfo", headers=headers, timeout=15)
         if resp.status_code == 200:
             sub = resp.json().get("sub")
             if sub:
@@ -1620,7 +1561,7 @@ def carica_immagine_linkedin(person_urn, img_bytes, mime_type):
     }
     try:
         r = requests.post(
-            "[https://api.linkedin.com/v2/assets?action=registerUpload](https://api.linkedin.com/v2/assets?action=registerUpload)",
+            "https://api.linkedin.com/v2/assets?action=registerUpload",
             headers=headers,
             json=reg_payload,
             timeout=20
@@ -1696,7 +1637,7 @@ def pubblica_linkedin(testo_post, img_bytes=None, mime_type="image/jpeg", forza_
     }
 
     try:
-        resp = requests.post("[https://api.linkedin.com/v2/ugcPosts](https://api.linkedin.com/v2/ugcPosts)", headers=headers, json=post_payload, timeout=20)
+        resp = requests.post("https://api.linkedin.com/v2/ugcPosts", headers=headers, json=post_payload, timeout=20)
         if resp.status_code not in (200, 201):
             print(f"    [LinkedIn ERRORE] {resp.status_code}: {resp.text}")
             return False
@@ -1706,9 +1647,9 @@ def pubblica_linkedin(testo_post, img_bytes=None, mime_type="image/jpeg", forza_
         registra_post_social("linkedin")
 
         if post_urn:
-            time.sleep(2)
+            time.sleep(3)
             encoded_urn = quote(post_urn, safe="")
-            comment_url = "[https://api.linkedin.com/v2/socialActions/](https://api.linkedin.com/v2/socialActions/)" + encoded_urn + "/comments"
+            comment_url = f"https://api.linkedin.com/v2/socialActions/{encoded_urn}/comments"
             comment_payload = {
                 "actor": person_urn,
                 "message": {
@@ -1742,7 +1683,7 @@ def pubblica_facebook(testo_post, img_bytes=None, mime_type="image/jpeg", forza_
 
     try:
         if img_bytes:
-            url_photo = "[https://graph.facebook.com/v22.0/](https://graph.facebook.com/v22.0/)" + FB_PAGE_ID + "/photos"
+            url_photo = f"https://graph.facebook.com/v22.0/{FB_PAGE_ID}/photos"
             ext = "png" if mime_type == "image/png" else "jpg"
             files = {"source": (f"enertekno_post.{ext}", img_bytes, mime_type)}
             data = {
@@ -1751,7 +1692,7 @@ def pubblica_facebook(testo_post, img_bytes=None, mime_type="image/jpeg", forza_
             }
             resp = requests.post(url_photo, data=data, files=files, timeout=30)
         else:
-            url_feed = "[https://graph.facebook.com/v22.0/](https://graph.facebook.com/v22.0/)" + FB_PAGE_ID + "/feed"
+            url_feed = f"https://graph.facebook.com/v22.0/{FB_PAGE_ID}/feed"
             data = {
                 "message": testo_post,
                 "access_token": FB_PAGE_ACCESS_TOKEN
@@ -1769,7 +1710,7 @@ def pubblica_facebook(testo_post, img_bytes=None, mime_type="image/jpeg", forza_
 
         if target_post_id:
             time.sleep(2)
-            url_comment = "[https://graph.facebook.com/v22.0/](https://graph.facebook.com/v22.0/)" + str(target_post_id) + "/comments"
+            url_comment = f"https://graph.facebook.com/v22.0/{target_post_id}/comments"
             comment_data = {
                 "message": f"💬 Vuoi verificare se la tua azienda o il tuo condominio può accedere a queste agevolazioni? Commenta qui sotto o scrivici su WhatsApp al {WHATSAPP_DISPLAY}.",
                 "access_token": FB_PAGE_ACCESS_TOKEN
@@ -1872,10 +1813,9 @@ def verifica_e_pubblica_alert_energivore():
 
 
 # -------------------------------------------------------------
-# AVVIO OPERATIVO IN 2 FASI (MASSIMA STABILITÀ E RISPARMIO TOKEN)
+# AVVIO OPERATIVO CONTROLLATO (SELEZIONA SOLO LA NOTIZIA PIÙ IN TENDENZA)
 # -------------------------------------------------------------
 def avvia_agente():
-    t_start = time.time()
     ora_italiana = adesso_italia().strftime("%Y-%m-%d %H:%M (%Z)")
     print(f"=== AVVIO MONITORAGGIO VERTICALE ENERTEKNO ({ora_italiana}) ===")
 
@@ -1884,12 +1824,16 @@ def avvia_agente():
         return
 
     init_db()
+
+    # 1. Risponde agli eventuali comandi diretti ricevuti dagli utenti
     elabora_comandi_telegram_in_arrivo()
 
+    # 2. Priorità assoluta ai post manuali (manual_posts/YYYY-MM-DD.md)
     if gestisci_post_manuale_del_giorno():
         print("\n✅ Post manuale pubblicato con successo (1 solo post). News automatiche social saltate per oggi.")
         return
 
+    # 3. Controllo tetto massimo giornaliero Telegram (3 notifiche al giorno)
     inviate_oggi = notifiche_inviate_oggi()
     social_li_oggi = post_social_pubblicati_oggi("linkedin")
     print(f"Notifiche Telegram oggi: {inviate_oggi}/{MAX_NOTIFICHE_GIORNALIERE} | Post LinkedIn oggi: {social_li_oggi}/{MAX_POST_SOCIAL_GIORNALIERI}")
@@ -1898,98 +1842,74 @@ def avvia_agente():
         print("🛑 Raggiunto il limite massimo giornaliero di 3 notifiche. Nessun altro invio oggi.")
         return
 
+    # 4. Controllo prioritario scadenze energivore/diagnosi (3 mesi prima)
     if verifica_e_pubblica_alert_energivore():
         print("\n✅ Pubblicato alert scadenza energivore con preavviso a 3 mesi (1 solo post).")
         return
 
+    # 5. Scansione fonti mappate e raccolta di tutti i candidati pertinenti per scegliere il più in tendenza
+    t0 = time.time()
     voci = estrai_novita_fonti()
-    print(f"Scansione completata in {time.time() - t_start:.1f}s: {len(voci)} elementi candidati.")
+    print(f"Scansione completata in {time.time() - t0:.1f}s: {len(voci)} elementi candidati.\n")
 
-    da_scaricare = []
-    for idx, voce in enumerate(voci, start=1):
-        id_elemento = voce["id"]
-        if elemento_gia_notificato(id_elemento):
-            continue
-        esclusa_titolo = verifica_esclusione_titolo(voce["titolo"])
-        if esclusa_titolo:
-            print(f"[{idx:02d}/{len(voci)}] [SCARTATO FUORI TARGET] (titolo: '{esclusa_titolo}') {voce['titolo'][:45].strip()}...")
-            registra_elemento(id_elemento, tipologia='scartato')
-            continue
-        da_scaricare.append((idx, voce))
-
-    print(f"Download parallelo di {len(da_scaricare)} pagine candidate...\n")
-    pagine_scaricate = {}
-    with ThreadPoolExecutor(max_workers=MAX_WORKERS_RETE) as executor:
-        fut_map = {executor.submit(analizza_pagina, voce["link"]): (idx, voce) for idx, voce in da_scaricare}
-        for fut in as_completed(fut_map):
-            idx, voce = fut_map[fut]
-            pagine_scaricate[idx] = (voce, fut.result())
-
-    # FASE 1: Triage leggero (gemini-3.5-flash-lite, nessun PDF, max 2.500 car., max 120 token output)
-    triage_effettuati = 0
+    chiamate_ai_effettuate = 0
+    MAX_CHIAMATE_AI = 20
     candidati_pertinenti = []
 
-    for idx in sorted(pagine_scaricate.keys()):
-        if triage_effettuati >= MAX_CANDIDATI_TRIAGE:
+    for idx, voce in enumerate(voci, start=1):
+        if chiamate_ai_effettuate >= MAX_CHIAMATE_AI:
             break
 
-        voce, (testo, allegati) = pagine_scaricate[idx]
         id_elemento = voce["id"]
         titolo_sintetico = voce["titolo"][:45].strip()
 
+        if elemento_gia_notificato(id_elemento):
+            continue
+
+        testo, allegati = analizza_pagina(voce["link"])
         if len(testo) < 80:
             registra_elemento(id_elemento, tipologia='scartato')
             continue
 
-        pertinente_locale, motivo = ha_attinenza_stretta(voce["titolo"], testo)
-        if not pertinente_locale:
-            print(f"[{idx:02d}/{len(voci)}] [SCARTATO FUORI TARGET] ({motivo}) {titolo_sintetico}...")
+        if not ha_attinenza_stretta(voce["titolo"], testo):
+            print(f"[{idx:02d}/{len(voci)}] [SCARTATO FUORI TARGET] {titolo_sintetico}...")
             registra_elemento(id_elemento, tipologia='scartato')
             continue
 
-        print(f"[{idx:02d}/{len(voci)}] >>> [TRIAGE LEGGERO] {titolo_sintetico}...")
-        triage_effettuati += 1
-        esito = valuta_rilevanza_veloce(voce["titolo"], voce["fonte"], testo)
+        print(f"\n[{idx:02d}/{len(voci)}] >>> [ANALISI AI VERTICALE] {titolo_sintetico}...")
+        chiamate_ai_effettuate += 1
+        valutazione = valuta_documento_con_ai(voce["titolo"], voce["fonte"], testo, allegati)
 
-        if esito.get("errore_api"):
-            print("  -> [AI SKIP] Errore temporaneo API: articolo NON salvato in storico.db.")
-        elif esito.get("pertinente"):
-            score = int(esito.get("punteggio_tendenza", 50))
-            print(f"  -> Pertinente | Score: {score}/100")
+        if valutazione.get("pertinente") and valutazione.get("schede"):
+            score = int(valutazione.get("punteggio_tendenza", 50))
+            print(f"  -> Candidato valido | Punteggio tendenza: {score}/100 | Titolo: {valutazione.get('titolo_efficace')}")
             candidati_pertinenti.append({
                 "score": score,
                 "voce": voce,
-                "testo": testo,
-                "allegati": allegati
+                "valutazione": valutazione
             })
+        elif valutazione.get("errore_api"):
+            print("  -> [AI SKIP] Errore temporaneo API (503/429): articolo NON salvato in storico.db, verrà riprovato.")
         else:
-            print("  -> Scartato al triage (non strettamente in target).")
+            print("  -> Scartato dall'AI (non strettamente in target).")
             registra_elemento(id_elemento, tipologia='non_pertinente')
 
     if not candidati_pertinenti:
-        print(f"\n✅ Nessuna novità rilevante in questa fascia oraria (durata: {time.time() - t_start:.1f}s): nessun messaggio inviato.")
+        print("\n✅ Nessuna novità rilevante in questa fascia oraria: nessun messaggio inviato.")
         return
 
-    # Ordina e passa alla FASE 2 SOLO il candidato migliore (1 chiamata pesante su gemini-3.8-flash -> fallback)
+    # Ordina i candidati dal punteggio di tendenza più alto al più basso e seleziona SOLO il migliore (top 1)
     candidati_pertinenti.sort(key=lambda x: x["score"], reverse=True)
     migliore = candidati_pertinenti[0]
     voce = migliore["voce"]
+    valutazione = migliore["valutazione"]
 
-    print(f"\n🏆 [VINCITORE TRIAGE ({migliore['score']}/100) su {len(candidati_pertinenti)} validi] Avvio Fase 2 (generazione completa + PDF)...")
-    valutazione = genera_contenuti_completi(voce["titolo"], voce["fonte"], migliore["testo"], migliore["allegati"])
-
-    if not valutazione.get("pertinente") or not valutazione.get("schede"):
-        if valutazione.get("errore_api"):
-            print("  -> [ERRORE API Fase 2] Articolo non registrato, verrà ritentato al prossimo run.")
-        else:
-            print("  -> Scartato in Fase 2 dopo lettura approfondita.")
-            registra_elemento(voce["id"], tipologia='non_pertinente')
-        return
+    print(f"\n🏆 [SELEZIONATO IL PIÙ IN TENDENZA ({migliore['score']}/100) su {len(candidati_pertinenti)} validi]: {valutazione.get('titolo_efficace')}")
 
     destinatari = list(valutazione["schede"].keys())
     settori_rilevati = valutazione.get("settori_coinvolti", "Industria & Terziario")
-    print(f"  -> Titolo: {valutazione.get('titolo_efficace')}")
-    print(f"  -> Tipo scheda: {valutazione.get('tipo_scheda')} | Settori: {settori_rilevati} | Destinatari: {destinatari}")
+    print(f"  -> Tipo scheda: {valutazione.get('tipo_scheda')} | Settori: {settori_rilevati}")
+    print(f"  -> Destinatari candidati: {destinatari}")
 
     inoltra_a_canali(valutazione, voce["link"])
     salva_guida_tecnica_geo(valutazione)
@@ -2010,7 +1930,7 @@ def avvia_agente():
         print("  -> [Social SKIP] Limite di 1 post social raggiunto o finestra chiusa: inviato solo su Telegram e WordPress.")
 
     registra_elemento(voce["id"], tipologia='notizia_o_bando')
-    print(f"\n✅ Ciclo completato in {time.time() - t_start:.1f}s: pubblicata 1 sola scheda prioritaria (Totale Telegram oggi: {inviate_oggi + 1}/{MAX_NOTIFICHE_GIORNALIERE}).")
+    print(f"\n✅ Ciclo completato: pubblicata 1 sola scheda prioritaria (Totale Telegram oggi: {inviate_oggi + 1}/{MAX_NOTIFICHE_GIORNALIERE}).")
 
 
 if __name__ == "__main__":
