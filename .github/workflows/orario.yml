@@ -73,10 +73,10 @@ jobs:
             fi
           fi
 
-          # 4. Imposta output finale
+          # 4. Imposta output finale (Lun/Mer/Ven fino alle 16:59 italiane, per assorbire i ritardi di GitHub Actions)
           if [[ "$SALTA_SOCIAL" == "true" && "${{ github.event_name }}" != "workflow_dispatch" ]]; then
             echo "attiva_social=false" >> $GITHUB_OUTPUT
-          elif [[ "$GIORNO" =~ ^(1|3|5)$ && "$ORA" == "07" ]] || [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+          elif [[ "$GIORNO" =~ ^(1|3|5)$ && "$ORA" -lt 16 ]] || [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
             echo "attiva_social=true" >> $GITHUB_OUTPUT
           else
             echo "attiva_social=false" >> $GITHUB_OUTPUT
