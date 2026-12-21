@@ -60,9 +60,9 @@ WP_USER = (os.getenv("WP_USER") or "").strip()
 WP_APP_PASSWORD = (os.getenv("WP_APP_PASSWORD") or "").strip()
 
 MODELLI_DISPONIBILI = [
-    "gemini-3.8-flash",
     "gemini-2.5-flash",
-    "gemini-2.5-flash-lite"
+    "gemini-3.5-flash-lite",
+    "gemini-3.8-flash"
 ]
 
 MAX_NOTIFICHE_GIORNALIERE = 3     # Max 3 schede Telegram al giorno
@@ -82,11 +82,13 @@ SOCIAL_PUBBLICATO_IN_QUESTA_SESSIONE = {
 # SETTORI TARGET VERTICALI ENERTEKNO
 # -------------------------------------------------------------
 SETTORI_VERTICALI = [
-    "Agroalimentare (pastifici, industria alimentare, industria dolciaria, industria avicola, caseifici, trasformazione)",
-    "Manifatturiero (lavorazione plastica, gomma, alluminio, ferro, trattamenti termici industriali, farmaceutica, tessile, metalmeccanica)",
-    "Logistica & Catena del Freddo (magazzini refrigerati, hub logistici, celle frigorifere)",
-    "Hotel & Terziario (strutture ricettive, centri commerciali, direzionale, cliniche/RSA)",
-    "Condomini Centralizzati & Residenziale (centrali termiche condominiali, contabilizzazione, riqualificazione impianti)"
+    "Food & Beverage / Agroalimentare (pastifici, industria alimentare, dolciaria, avicola, caseifici, cantine, trasformazione e refrigerazione)",
+    "Materie Plastiche & Gomma (stampaggio a iniezione, estrusione, termoformatura, chillers e compressori)",
+    "Lavorazioni Meccaniche & Metallurgia (metalmeccanica, fonderie, alluminio, ferro, trattamenti termici industriali, forni, macchine utensili)",
+    "Industria Manifatturiera & PMI (farmaceutica, tessile, cartiera, chimica, legno, capannoni produttivi)",
+    "Logistica & Catena del Freddo (hub logistici, magazzini refrigerati, celle frigorifere, movimentazione elettrica)",
+    "Hotel, Hospitality & Terziario (alberghi, strutture ricettive, centri commerciali, direzionale, cliniche/RSA, palestre)",
+    "Amministratori di Condominio & Residenziale (centrali termiche condominiali, contabilizzazione, pompe di calore, ecobonus, riqualificazione impianti)"
 ]
 
 # -------------------------------------------------------------
@@ -99,7 +101,7 @@ SCADENZE_ENERGIVORE = [
         "giorno_scadenza": 31,
         "giorni_preavviso": 90,
         "titolo": "SCADENZA ENERGIVORE & DIAGNOSI | COMUNICAZIONE ANNUALE RISPARMI ENEA (ENTRO IL 31 MARZO)",
-        "settori": "Manifatturiero (plastica, gomma, alluminio, ferro, trattamenti termici, farmaceutica, tessile, metalmeccanica) e Agroalimentare (pastifici, dolciaria, avicola)",
+        "settori": "Manifatturiero (plastica, gomma, alluminio, ferro, trattamenti termici, farmaceutica, tessile, metalmeccanica) e Food & Beverage (pastifici, dolciaria, avicola)",
         "descrizione_tecnica": "Entro il 31 marzo le imprese soggette a Diagnosi Energetica obbligatoria (D.Lgs. 102/2014) devono comunicare all'ENEA i risparmi energetici conseguiti nell'anno solare precedente tramite il portale Audit102.",
         "azione_enertekno": "Muoversi almeno 3 mesi prima permette di raccogliere i dati dai misuratori di reparto, validare gli IPE (Indicatori di Prestazione Energetica) e trasmettere la rendicontazione senza incorrere in sanzioni.",
         "link_ufficiale": "https://www.efficienzaenergetica.enea.it/per-le-imprese/diagnosi-energetiche.html",
@@ -111,7 +113,7 @@ SCADENZE_ENERGIVORE = [
         "giorno_scadenza": 16,
         "giorni_preavviso": 90,
         "titolo": "IMPRESE ENERGIVORE & GASIVORE | PREPARAZIONE ISCRIZIONE ELENCHI CSEA E CONDIZIONALITÀ GREEN",
-        "settori": "Manifatturiero (lavorazione plastica, gomma, alluminio, ferro, trattamenti termici, farmaceutica, tessile, metalmeccanica), Agroalimentare (pastifici, industria alimentare, dolciaria, avicola) e Logistica del Freddo",
+        "settori": "Manifatturiero (lavorazione plastica, gomma, alluminio, ferro, trattamenti termici, farmaceutica, tessile, metalmeccanica), Food & Beverage e Logistica del Freddo",
         "descrizione_tecnica": "Tra il 30 settembre e il 16 novembre apre la sessione ordinaria sul Portale CSEA per l'iscrizione agli Elenchi delle imprese a forte consumo di energia elettrica (elettrivore) e gas naturale (gasivore). Per le elettrivore (D.M. 256/2024) è obbligatorio aver caricato una Diagnosi Energetica valida su ENEA prima della domanda e rispettare almeno una delle 'condizionalità green' (interventi da diagnosi, copertura rinnovabile >=30% o garanzie d'origine).",
         "azione_enertekno": "Partire 3 mesi prima è indispensabile per calcolare gli indici VAL/fatturato, verificare i consumi per POD/PDR e redigere o aggiornare la Diagnosi Energetica prima dell'apertura del portale CSEA.",
         "link_ufficiale": "https://www.csea.it/",
@@ -123,7 +125,7 @@ SCADENZE_ENERGIVORE = [
         "giorno_scadenza": 5,
         "giorni_preavviso": 90,
         "titolo": "OBBLIGO DIAGNOSI ENERGETICA UNI CEI EN 16247 | SCADENZA ENEA 5 DICEMBRE (SOGLIA 10 TJ / ENERGIVORE)",
-        "settori": "Manifatturiero (trattamenti termici, plastica, gomma, alluminio, ferro, farmaceutica, tessile, metalmeccanica), Agroalimentare (pastifici, dolciaria, avicola) e Grandi Strutture Terziario/Logistica",
+        "settori": "Manifatturiero (trattamenti termici, plastica, gomma, alluminio, ferro, farmaceutica, tessile, metalmeccanica), Food & Beverage e Grandi Strutture Terziario/Logistica",
         "descrizione_tecnica": "Entro il 5 dicembre (con caricamento sul portale ENEA Audit102 entro il 22 dicembre) scade l'obbligo di redazione e invio della Diagnosi Energetica conforme alla norma UNI CEI EN 16247 per grandi imprese, imprese energivore iscritte agli elenchi CSEA e imprese con consumo annuo superiore a 10 TJ (Direttiva EED). Le sanzioni amministrative arrivano fino a 40.000 € per mancata diagnosi e fino a 20.000 € per diagnosi non conforme (profili di carico quartorari e monitoraggio per aree).",
         "azione_enertekno": "Una diagnosi conforme ENEA richiede 8–12 settimane tra rilievi in campo, profili quartorari e modello energetico: avviare l'audit 3 mesi prima evita l'ingorgo autunnale e trasforma l'obbligo in un piano di rientro con Conto Termico e incentivi.",
         "link_ufficiale": "https://www.efficienzaenergetica.enea.it/per-le-imprese/diagnosi-energetiche.html",
@@ -144,7 +146,8 @@ PAROLE_CORE_ENERGIA = [
     "detrazioni fiscali", "detrazione", "rinnovabil", "energivor", "gasivor",
     "caro energia", "bollette", "bolletta", "autoconsumo", "sostenibilità energetica",
     "fer x", "fer-x", "ferx", "aste gse", "tariffa incentivante",
-    "autoconsumo diffuso", "distretti energetici", "energia elettrica"
+    "autoconsumo diffuso", "distretti energetici", "energia elettrica",
+    "certificati bianchi", "tee", "risparmio energetico", "condomin"
 ]
 
 PAROLE_CONTESTO_NORMATIVO = [
@@ -163,10 +166,12 @@ PAROLE_ESCLUSIONE = [
     "porto", "aeroporto", "trasporto pubblico", "metropolitana", "ciclovia",
     "fogna", "fognatur", "acquedotto", "dissesto idrogeologico", "lavori stradali",
     "asfaltatura", "rotatoria", "galleria", "viabilità", "edilizia scolastica",
-    "marchi+", "disegni+", "brevetti+", "startup innovativa", "voucher connettività",
-    "borse di studio", "concorso pubblico", "assunzione", "graduatoria personale",
-    "premio", "premi", "giuria", "convegno", "convegni", "webinar",
-    "tavola rotonda", "fiera", "fiere", "cerimonia", "premiazione"
+    "marchi+", "disegni+", "brevetti+", "startup innovativa", "startup innovative",
+    "pmi innovative", "investimenti in equity", "equity", "venture capital",
+    "crowdfunding", "voucher connettività", "borse di studio", "concorso pubblico",
+    "assunzione", "graduatoria personale", "premio", "premi", "giuria",
+    "convegno", "convegni", "webinar", "tavola rotonda", "fiera", "fiere",
+    "cerimonia", "premiazione"
 ]
 
 # -------------------------------------------------------------
@@ -737,7 +742,8 @@ def estrai_novita_fonti():
                     'conto termico', 'accumulo', 'batterie', 'transizione 5.0',
                     'cer', 'diagnosi energetica', 'energivor', 'gasivor', 'csea',
                     'fer x', 'fer-x', 'ferx', 'aste gse', 'bollett',
-                    'legge di bilancio', 'manovra', 'bando', 'contribut', 'voucher', 'incentiv'
+                    'legge di bilancio', 'manovra', 'bando', 'contribut', 'voucher', 'incentiv',
+                    'certificati bianchi', 'condomin'
                 ]):
                     if href.startswith('/'):
                         href = urljoin(sito['url'], href)
@@ -768,8 +774,8 @@ def estrai_novita_fonti():
         {"url": "https://fire-italia.org/feed/", "fonte": "FIRE - Energy Management & Energivore"},
         {"url": "https://www.italiasolare.eu/feed/", "fonte": "Italia Solare - Fotovoltaico & Accumulo"},
         {"url": "https://www.edilportale.com/rss/news.xml", "fonte": "Edilportale - Impianti & Conto Termico"},
-        {"url": "https://www.foodweb.it/feed/", "fonte": "Settore Agroalimentare - FoodWeb"},
-        {"url": "https://www.tecnelab.it/feed/", "fonte": "Settore Manifatturiero & Meccanica - Tecnelab"},
+        {"url": "https://www.foodweb.it/feed/", "fonte": "Settore Food & Beverage - FoodWeb"},
+        {"url": "https://www.tecnelab.it/feed/", "fonte": "Settore Meccanica & Metallurgia - Tecnelab"},
         {"url": "https://www.plastix.it/feed/", "fonte": "Settore Plastica & Gomma - Plastix"},
         {"url": "https://www.logisticamente.it/feed/", "fonte": "Settore Logistica & Freddo - Logisticamente"},
         {"url": "https://www.ttgitalia.com/feed/", "fonte": "Settore Hotel & Hospitality - TTG"}
@@ -849,7 +855,7 @@ def valuta_documento_con_ai(titolo, fonte, testo, allegati):
     Sei il Direttore Tecnico e Commerciale di Enertekno ({NOME_EGE}, {CERTIFICAZIONE_EGE} — consulenza energetica, fotovoltaico, agrivoltaico, FER X, BESS, pompe di calore, Conto Termico, Transizione 5.0, diagnosi energetiche e pratiche imprese energivore/gasivore).
     Il tuo obiettivo su Telegram, LinkedIn e Facebook è:
 1. Fornire schede tecniche e commerciali proprietarie, autorevoli e immediatamente azionabili (senza mai citare testate giornalistiche o blog come fonte).
-2. Attirare potenziali clienti (imprenditori, direttori di stabilimento, amministratori di condominio) e stimolare il confronto tecnico con Energy Manager, progettisti e installatori.
+2. Attirare potenziali clienti (imprenditori, direttori di stabilimento, responsabili logistici, albergatori, amministratori di condominio) e stimolare il confronto tecnico con Energy Manager, progettisti e installatori.
 
     Fonte interna (solo per tua analisi, NON citarla nei testi): {fonte}
     Titolo: {titolo}
@@ -866,12 +872,13 @@ def valuta_documento_con_ai(titolo, fonte, testo, allegati):
   - Transizione energetica (Transizione 5.0, CER / Comunità Energetiche Rinnovabili, autoconsumo diffuso).
   - FER X (decreto FER X transitorio e definitivo, aste GSE, tariffe incentivanti per fotovoltaico, agrivoltaico e rinnovabili).
   - BESS (sistemi di accumulo elettrochimico / batterie).
-  - Fotovoltaico, Agrivoltaico e Pompe di calore.
+  - Fotovoltaico, Agrivoltaico, Pompe di calore e Certificati Bianchi (TEE).
   - Conto Termico (2.0 / 3.0) e relative procedure/adempimenti GSE.
   - Imprese Energivore / Gasivore (elenchi CSEA, condizionalità green D.M. 256/2024, Diagnosi Energetiche D.Lgs. 102/2014 / UNI CEI EN 16247 / ENEA).
   - DL Bollette, caro energia, sgravi oneri di sistema, bandi, incentivi, interpelli fiscali e normative tecniche di riferimento (CEI, UNI, GSE, ENEA, ARERA, CSEA).
-  - Legge di Bilancio / Manovra: SOLO nella parte dedicata agli aiuti/detrazioni/incentivi alle imprese e ai cittadini/famiglie in materia di efficienza energetica, transizione energetica, pompe di calore, fotovoltaico, BESS.
+  - Legge di Bilancio / Manovra: SOLO nella parte dedicata agli aiuti/detrazioni/incentivi alle imprese, condomini e cittadini in materia di efficienza energetica, transizione energetica, pompe di calore, fotovoltaico, BESS.
 2. ESCLUSIONE ASSOLUTA (pertinente: false):
+  - Incentivi puramente finanziari/societari per startup o PMI innovative (equity, venture capital, brevetti, marchi) privi di ricadute su energia, impianti, bollette o efficienza dei processi produttivi.
   - Premi, concorsi a premi, giurie, convegni, webinar, fiere, tavole rotonde o eventi promozionali privi di incentivi/bandi o regole operative.
   - Infrastrutture pubbliche (strade, ponti, ferrovie, porti, aeroporti, dighe, acquedotti, trasporto pubblico, lavori stradali).
   - Notizie politiche generiche, cronaca, geopolitica o temi ambientali privi di risvolti impiantistici, normativi o agevolativi.
@@ -879,9 +886,10 @@ def valuta_documento_con_ai(titolo, fonte, testo, allegati):
     PUNTEGGIO DI TENDENZA E URGENZA B2B (`punteggio_tendenza` da 1 a 100):
     Assegna un punteggio intero da 1 a 100 in base all'attrattività e attualità della notizia per un post LinkedIn/Facebook oggi:
     - 90–100: Apertura/chiusura imminente di bandi nazionali ad alta dotazione (es. Conto Termico 3.0, Transizione 5.0, FER X, Agrisolare), nuovi decreti/circolari GSE-ARERA-CSEA appena pubblicati o variazioni forti sui costi energia/bollette imprese.
-    - 75–89: Bandi regionali/camerali attivi con fondo perduto rilevante, chiarimenti operativi su diagnosi energetiche, BESS industriale o sgravi energivori.
+    - 75–89: Bandi regionali/camerali attivi con fondo perduto rilevante, chiarimenti operativi su diagnosi energetiche, BESS industriale, Certificati Bianchi o sgravi energivori.
     - 50–74: Approfondimenti tecnici, dati di mercato o aggiornamenti normativi di medio interesse senza scadenza immediata.
     - Sotto 50: Notizie marginali o poco rilevanti per i decisori aziendali.
+    - Dai sempre +10 punti bonus (fino a max 100) se la notizia impatta direttamente sui costi energetici, sugli impianti o sugli incentivi di almeno uno di questi target: Food & Beverage, plastica/gomma, meccanica/metallurgia, logistica del freddo, hotel/hospitality, condomini centralizzati.
 
     REGOLE FONDAMENTALI PER LE SCHEDE TELEGRAM (ANTI-N/A E WHITE-LABEL):
 1. DIVIETO ASSOLUTO DI "N/A" O CAMPI VUOTI:
@@ -900,7 +908,7 @@ def valuta_documento_con_ai(titolo, fonte, testo, allegati):
 
     REGOLE PER I POST SOCIAL (LINKEDIN & FACEBOOK):
 - VERTICALIZZAZIONE SU UN SINGOLO SETTORE:
-  - Se la notizia riguarda già un settore preciso (es. Agroalimentare, Plastica, Logistica, Hotel, Condomini), verticalizza su quel comparto.
+  - Se la notizia riguarda già un settore preciso (es. Food & Beverage, Plastica, Meccanica/Metallurgia, Logistica, Hotel, Condomini), verticalizza su quel comparto.
   - Se la notizia è trasversale (es. Conto Termico, FER X, BESS, DL Bollette, CER), cala l'applicazione pratica esclusivamente su: "{settore_suggerito_oggi}", citando macchinari e criticità energetiche reali di quel settore.
 - LINKEDIN_POST (max 1.150 caratteri): Gancio forte sull'impatto economico/operativo, 3 punti elenco con numeri e dettagli tecnici (profili di carico, cumulabilità, requisiti GSE/ENEA), ZERO link esterni, domanda aperta finale rivolta sia a imprenditori sia a Energy Manager/tecnici, chiudi con la firma breve *"Analisi a cura di {NOME_EGE} — Desk Tecnico EnerTekno | EGE UNI CEI 11339."* seguita da 4 hashtag pertinenti.
 - FACEBOOK_POST (max 950 caratteri): Post divulgativo ad alto valore tecnico, punti elenco concreti, ZERO link esterni, domanda diretta + invito a commentare o scrivere su WhatsApp al {WHATSAPP_DISPLAY}.
