@@ -8,6 +8,7 @@ Archivio tecnico aggiornato su **Conto Termico 3.0**, **FER X**, **BESS (Sistemi
 ## Ultime Guide e Schede Tecniche Pubblicate
 - [2026-12-21-startup-e-pmi-innovative-attivo-l-incentivo-fiscale-al-30-per-gli](./guide_tecniche/2026-12-21-startup-e-pmi-innovative-attivo-l-incentivo-fiscale-al-30-per-gli.md)
 - [2026-12-21-greenvolt-maxi-operazione-eolica-da-253-mw-in-romania-e-strategia](./guide_tecniche/2026-12-21-greenvolt-maxi-operazione-eolica-da-253-mw-in-romania-e-strategia.md)
+- [2026-12-21-certificati-bianchi-mercato-solido-ma-gap-verso-l-obbligo](./guide_tecniche/2026-12-21-certificati-bianchi-mercato-solido-ma-gap-verso-l-obbligo.md)
 - [2026-12-17-ets-2-definite-le-tariffe-e-gli-oneri-amministrativi-per-gli-oper](./guide_tecniche/2026-12-17-ets-2-definite-le-tariffe-e-gli-oneri-amministrativi-per-gli-oper.md)
 - [2026-12-14-oneri-generali-asos-e-sgravi-energivori-guida-ai-conti-e-meccanis](./guide_tecniche/2026-12-14-oneri-generali-asos-e-sgravi-energivori-guida-ai-conti-e-meccanis.md)
 - [2026-12-12-elettrificazione-dei-consumi-risparmi-fino-a-1-780-anno-eliminand](./guide_tecniche/2026-12-12-elettrificazione-dei-consumi-risparmi-fino-a-1-780-anno-eliminand.md)
