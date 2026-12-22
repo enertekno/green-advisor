@@ -6,6 +6,7 @@
 Archivio tecnico aggiornato su **Conto Termico 3.0**, **FER X**, **BESS (Sistemi di Accumulo)**, **Fotovoltaico Industriale**, **Diagnosi Energetiche UNI CEI EN 16247** e **Imprese Energivore / Gasivore (CSEA / ENEA)**.
 
 ## Ultime Guide e Schede Tecniche Pubblicate
+- [2026-12-22-maxi-parco-solare-da-227-mw-impatto-sui-mercati-energetici-e-sull](./guide_tecniche/2026-12-22-maxi-parco-solare-da-227-mw-impatto-sui-mercati-energetici-e-sull.md)
 - [2026-12-21-startup-e-pmi-innovative-attivo-l-incentivo-fiscale-al-30-per-gli](./guide_tecniche/2026-12-21-startup-e-pmi-innovative-attivo-l-incentivo-fiscale-al-30-per-gli.md)
 - [2026-12-21-greenvolt-maxi-operazione-eolica-da-253-mw-in-romania-e-strategia](./guide_tecniche/2026-12-21-greenvolt-maxi-operazione-eolica-da-253-mw-in-romania-e-strategia.md)
 - [2026-12-21-certificati-bianchi-mercato-solido-ma-gap-verso-l-obbligo](./guide_tecniche/2026-12-21-certificati-bianchi-mercato-solido-ma-gap-verso-l-obbligo.md)
