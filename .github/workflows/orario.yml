@@ -1,11 +1,6 @@
 name: Agente Enertekno Multi-Canale
 
 on:
-  schedule:
-    # Mattina alle 08:40 italiane (07:40 UTC) per dare tempo alla newsletter delle 08:30 di uscire
-    - cron: '40 7 * * 1-5'
-    # Tardo pomeriggio alle 17:30 italiane (16:30 UTC) dal lunedì al venerdì
-    - cron: '30 16 * * 1-5'
   workflow_dispatch:
 
 concurrency:
