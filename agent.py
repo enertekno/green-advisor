@@ -161,18 +161,32 @@ PAROLE_CONTESTO_NORMATIVO = [
     "sgrav", "oneri di sistema", "modulo", "moduli", "distrett"
 ]
 
-PAROLE_ESCLUSIONE = [
-    "infrastruttur", "autostrad", "ferrovi", "stradal", "ponte", "viadotto",
-    "porto", "aeroporto", "trasporto pubblico", "metropolitana", "ciclovia",
-    "fogna", "fognatur", "acquedotto", "dissesto idrogeologico", "lavori stradali",
-    "asfaltatura", "rotatoria", "galleria", "viabilità", "edilizia scolastica",
+# Esclusioni sicure (evita sottostringhe ambigue come "porto", "premi", "infrastruttur")
+PAROLE_ESCLUSIONE_TITOLO = [
+    "autostrad", "ferrovi", "viadotto", "aeroporto", "trasporto pubblico",
+    "metropolitana", "ciclovia", "fognatur", "acquedotto", "dissesto idrogeologico",
+    "lavori stradali", "asfaltatura", "rotatoria", "viabilità", "edilizia scolastica",
     "marchi+", "disegni+", "brevetti+", "startup innovativa", "startup innovative",
-    "pmi innovative", "investimenti in equity", "equity", "venture capital",
-    "crowdfunding", "voucher connettività", "borse di studio", "concorso pubblico",
-    "assunzione", "graduatoria personale", "premio", "premi", "giuria",
-    "convegno", "convegni", "webinar", "tavola rotonda", "fiera", "fiere",
-    "cerimonia", "premiazione"
+    "pmi innovative", "venture capital", "crowdfunding", "voucher connettività",
+    "borse di studio", "concorso pubblico", "assunzione", "graduatoria personale",
+    "webinar", "tavola rotonda", "cerimonia", "premiazione"
 ]
+
+PAROLE_ESCLUSIONE_EXACT = [
+    "porto", "porti", "ponte", "ponti", "premio", "premi", "giuria",
+    "convegno", "convegni", "fiera", "fiere", "equity", "fogna"
+]
+
+
+def contiene_esclusione(testo):
+    t = testo.lower()
+    if any(p in t for p in PAROLE_ESCLUSIONE_TITOLO):
+        return True
+    for parola in PAROLE_ESCLUSIONE_EXACT:
+        if re.search(rf'\b{re.escape(parola)}\b', t):
+            return True
+    return False
+
 
 # -------------------------------------------------------------
 # SCHEDE PROCEDURALI CONTO TERMICO & BESS (PER COMANDO /contotermico)
@@ -682,9 +696,11 @@ def elabora_comandi_telegram_in_arrivo():
 # PRE-FILTRO LOCALE AMPLIATO
 # -------------------------------------------------------------
 def ha_attinenza_stretta(titolo, testo):
+    titolo_low = titolo.lower()
     contenuto = (titolo + " " + testo).lower()
 
-    if any(esclusa in contenuto for esclusa in PAROLE_ESCLUSIONE):
+    # Escludi solo se la parola vietata è davvero nel TITOLO
+    if contiene_esclusione(titolo_low):
         return False
 
     ha_tema_core = any(core in contenuto for core in PAROLE_CORE_ENERGIA)
@@ -733,7 +749,7 @@ def estrai_novita_fonti():
                 testo = a.get_text(strip=True)
                 stringa_controllo = (href + " " + testo).lower()
 
-                if any(ex in stringa_controllo for ex in PAROLE_ESCLUSIONE):
+                if contiene_esclusione(stringa_controllo):
                     continue
 
                 if len(testo) > 12 and any(k in stringa_controllo for k in [
@@ -885,11 +901,11 @@ def valuta_documento_con_ai(titolo, fonte, testo, allegati):
 
     PUNTEGGIO DI TENDENZA E URGENZA B2B (`punteggio_tendenza` da 1 a 100):
     Assegna un punteggio intero da 1 a 100 in base all'attrattività e attualità della notizia per un post LinkedIn/Facebook oggi:
-    - 90–100: Apertura/chiusura imminente di bandi nazionali ad alta dotazione (es. Conto Termico 3.0, Transizione 5.0, FER X, Agrisolare), nuovi decreti/circolari GSE-ARERA-CSEA appena pubblicati o variazioni forti sui costi energia/bollette imprese.
-    - 75–89: Bandi regionali/camerali attivi con fondo perduto rilevante, chiarimenti operativi su diagnosi energetiche, BESS industriale, Certificati Bianchi o sgravi energivori.
-    - 50–74: Approfondimenti tecnici, dati di mercato o aggiornamenti normativi di medio interesse senza scadenza immediata.
-    - Sotto 50: Notizie marginali o poco rilevanti per i decisori aziendali.
-    - Dai sempre +10 punti bonus (fino a max 100) se la notizia impatta direttamente sui costi energetici, sugli impianti o sugli incentivi di almeno uno di questi target: Food & Beverage, plastica/gomma, meccanica/metallurgia, logistica del freddo, hotel/hospitality, condomini centralizzati.
+- 90–100: Apertura/chiusura imminente di bandi nazionali ad alta dotazione (es. Conto Termico 3.0, Transizione 5.0, FER X, Agrisolare), nuovi decreti/circolari GSE-ARERA-CSEA appena pubblicati o variazioni forti sui costi energia/bollette imprese.
+- 75–89: Bandi regionali/camerali attivi con fondo perduto rilevante, chiarimenti operativi su diagnosi energetiche, BESS industriale, Certificati Bianchi o sgravi energivori.
+- 50–74: Approfondimenti tecnici, dati di mercato o aggiornamenti normativi di medio interesse senza scadenza immediata.
+- Sotto 50: Notizie marginali o poco rilevanti per i decisori aziendali.
+- Dai sempre +10 punti bonus (fino a max 100) se la notizia impatta direttamente sui costi energetici, sugli impianti o sugli incentivi di almeno uno di questi target: Food & Beverage, plastica/gomma, meccanica/metallurgia, logistica del freddo, hotel/hospitality, condomini centralizzati.
 
     REGOLE FONDAMENTALI PER LE SCHEDE TELEGRAM (ANTI-N/A E WHITE-LABEL):
 1. DIVIETO ASSOLUTO DI "N/A" O CAMPI VUOTI:
@@ -1863,6 +1879,9 @@ def avvia_agente():
     chiamate_ai_effettuate = 0
     MAX_CHIAMATE_AI = 20
     candidati_pertinenti = []
+    scartati_db = 0
+    scartati_corti = 0
+    scartati_filtro = 0
 
     for idx, voce in enumerate(voci, start=1):
         if chiamate_ai_effettuate >= MAX_CHIAMATE_AI:
@@ -1872,14 +1891,17 @@ def avvia_agente():
         titolo_sintetico = voce["titolo"][:45].strip()
 
         if elemento_gia_notificato(id_elemento):
+            scartati_db += 1
             continue
 
         testo, allegati = analizza_pagina(voce["link"])
         if len(testo) < 80:
+            scartati_corti += 1
             registra_elemento(id_elemento, tipologia='scartato')
             continue
 
         if not ha_attinenza_stretta(voce["titolo"], testo):
+            scartati_filtro += 1
             print(f"[{idx:02d}/{len(voci)}] [SCARTATO FUORI TARGET] {titolo_sintetico}...")
             registra_elemento(id_elemento, tipologia='scartato')
             continue
@@ -1901,6 +1923,8 @@ def avvia_agente():
         else:
             print("  -> Scartato dall'AI (non strettamente in target).")
             registra_elemento(id_elemento, tipologia='non_pertinente')
+
+    print(f"\nRiepilogo pre-filtro -> Già in DB: {scartati_db} | Testo <80 car.: {scartati_corti} | Fuori target: {scartati_filtro} | Analizzati AI: {chiamate_ai_effettuate}")
 
     if not candidati_pertinenti:
         print("\n✅ Nessuna novità rilevante in questa fascia oraria: nessun messaggio inviato.")
