@@ -6,6 +6,7 @@
 Archivio tecnico aggiornato su **Conto Termico 3.0**, **FER X**, **BESS (Sistemi di Accumulo)**, **Fotovoltaico Industriale**, **Diagnosi Energetiche UNI CEI EN 16247** e **Imprese Energivore / Gasivore (CSEA / ENEA)**.
 
 ## Ultime Guide e Schede Tecniche Pubblicate
+- [2026-12-30-manovra-1-2-mld-per-il-fotovoltaico-pmi-e-sgravi-energia-fino-al-](./guide_tecniche/2026-12-30-manovra-1-2-mld-per-il-fotovoltaico-pmi-e-sgravi-energia-fino-al-.md)
 - [2026-12-30-conversione-in-legge-dl-bollette-misure-e-impatti-per-le-imprese](./guide_tecniche/2026-12-30-conversione-in-legge-dl-bollette-misure-e-impatti-per-le-imprese.md)
 - [2026-12-29-recupero-inventario-e-gestione-energetica-nella-filiera-dolciaria](./guide_tecniche/2026-12-29-recupero-inventario-e-gestione-energetica-nella-filiera-dolciaria.md)
 - [2026-12-28-accumuli-bess-e-capacity-market-strategie-di-flessibilita-per-la-](./guide_tecniche/2026-12-28-accumuli-bess-e-capacity-market-strategie-di-flessibilita-per-la-.md)
