@@ -6,6 +6,7 @@
 Archivio tecnico aggiornato su **Conto Termico 3.0**, **FER X**, **BESS (Sistemi di Accumulo)**, **Fotovoltaico Industriale**, **Diagnosi Energetiche UNI CEI EN 16247** e **Imprese Energivore / Gasivore (CSEA / ENEA)**.
 
 ## Ultime Guide e Schede Tecniche Pubblicate
+- [2027-01-01-transizione-5-0-12-miliardi-prenotati-e-28-241-imprese-coinvolte](./guide_tecniche/2027-01-01-transizione-5-0-12-miliardi-prenotati-e-28-241-imprese-coinvolte.md)
 - [2026-12-31-prezzi-elettrici-record-strategie-di-autoconsumo-e-bess-per-la-me](./guide_tecniche/2026-12-31-prezzi-elettrici-record-strategie-di-autoconsumo-e-bess-per-la-me.md)
 - [2026-12-31-preavviso-3-mesi-31-03-2027-scadenza-energivore-diagnosi-comunica](./guide_tecniche/2026-12-31-preavviso-3-mesi-31-03-2027-scadenza-energivore-diagnosi-comunica.md)
 - [2026-12-30-manovra-1-2-mld-per-il-fotovoltaico-pmi-e-sgravi-energia-fino-al-](./guide_tecniche/2026-12-30-manovra-1-2-mld-per-il-fotovoltaico-pmi-e-sgravi-energia-fino-al-.md)
